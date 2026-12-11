@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Personal Command Center</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0b0f17" />
+  <link rel="stylesheet" href="/phantom.css" />
+</head>
+<body>
+  <!-- PIN Lock Screen -->
+  <section id="lock-screen" class="lock-screen">
+    <div class="lock-card">
+      <p class="eyebrow">PRIVATE WORKSPACE</p>
+      <h1>Enter PIN</h1>
+      <p class="muted">Unlocked strictly for your session on this device.</p>
+      <form id="pin-form">
+        <input
+          type="password"
+          id="pin-input"
+          inputmode="numeric"
+          maxlength="8"
+          placeholder="••••"
+          autocomplete="off"
+          required
+        />
+        <button type="submit" class="btn-primary">Unlock</button>
+      </form>
+      <p id="pin-error" class="error-text"></p>
+    </div>
+  </section>
+
+  <!-- Main Dashboard -->
+  <main id="dashboard" class="dashboard hidden">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">LOCAL SELF-HOSTED TRACKER</p>
+        <h1 id="date-heading">Today</h1>
+      </div>
+      
+      <div class="topbar-actions">
+        <button id="refresh-btn" class="btn-ghost" type="button">Sync</button>
+        <button id="lock-btn" class="btn-ghost" type="button">Lock</button>
+      </div>
+    </header>
+
+    <section id="ai-assistant" class="card">
+  <h2>Assistant</h2>
+  <div id="ai-messages" aria-live="polite"></div>
+  <form id="ai-form">
+    <input
+      id="ai-input"
+      type="text"
+      placeholder="Ask a question or give a command (e.g., Add task revise fluid mechanics)..."
+      autocomplete="off"
+    />
+    <button id="ai-send-btn" type="submit">Send</button>
+  </form>
+</section>
+
+    <div class="grid">
+      <!-- Daily To-Do Tasks -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Daily Tasks</h2>
+          <span id="task-stats" class="badge">0 / 0 done</span>
+        </div>
+        <form id="task-form" class="inline-form">
+          <input
+            type="text"
+            id="task-input"
+            placeholder="Add a task for today..."
+            required
+          />
+          <button type="submit" class="btn-primary">Add</button>
+        </form>
+        <ul id="task-list" class="list"></ul>
+      </section>
+
+      <!-- Learning Progress -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Learning Progress</h2>
+          <span class="badge">Skills &amp; Topics</span>
+        </div>
+        <form id="learning-form" class="inline-form learning-form">
+          <input
+            type="text"
+            id="topic-input"
+            placeholder="Topic or course (e.g., Python, DSA)..."
+            required
+          />
+          <input
+            type="number"
+            id="progress-input"
+            min="0"
+            max="100"
+            value="0"
+            aria-label="Progress percentage"
+          />
+          <button type="submit" class="btn-primary">Add</button>
+        </form>
+        <div id="learning-list" class="learning-list"></div>
+      </section>
+
+      <!-- Personal Interest & Scratchpad -->
+      <section class="card card-wide">
+        <div class="card-header">
+          <h2>Personal Corner &amp; Notes</h2>
+          <span class="badge">Saved on this device</span>
+        </div>
+        <div class="interest-row">
+          <input
+            type="text"
+            id="interest-tag"
+            placeholder="Current obsession / focus tag (e.g., Motorsport, Music, Books)"
+          />
+          <button id="save-note-btn" class="btn-secondary" type="button">Save Note</button>
+        </div>
+        <textarea
+          id="personal-note"
+          rows="4"
+          placeholder="Quick thoughts, ideas, links, or things you want to remember..."
+        ></textarea>
+        <p id="note-status" class="muted small-text"></p>
+      </section>
+    </div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

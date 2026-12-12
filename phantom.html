@@ -125,6 +125,34 @@
         ></textarea>
         <p id="note-status" class="muted small-text"></p>
       </section>
+
+<section class="card" id="pdf-section">
+  <div class="section-header">
+    <h2>PDF Vault & Reader</h2>
+    <label for="pdf-upload" class="btn primary-btn" style="cursor: pointer;">
+      + Upload PDF
+    </label>
+    <input type="file" id="pdf-upload" accept="application/pdf" class="hidden" />
+  </div>
+
+  <ul id="pdf-list" class="item-list"></ul>
+
+  <div id="pdf-viewer-container" class="hidden" style="margin-top: 1rem;">
+    <div class="section-header">
+      <strong id="pdf-viewer-title">Document</strong>
+      <div style="display: flex; gap: 0.5rem;">
+        <a id="pdf-open-tab" href="#" target="_blank" class="btn">Open Fullscreen</a>
+        <button id="pdf-close-btn" type="button" class="btn">Close</button>
+      </div>
+    </div>
+    <iframe
+      id="pdf-frame"
+      style="width: 100%; height: 70vh; border: 1px solid #2a3245; border-radius: 8px; margin-top: 0.5rem;"
+      title="PDF Reader"
+    ></iframe>
+  </div>
+</section>
+
     </div>
   </main>
 

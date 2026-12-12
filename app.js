@@ -665,3 +665,430 @@ if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === "true") {
 } else {
   showLock();
 }
+
+
+// --- QUICK LAUNCH SHORTCUTS ---
+const SHORTCUTS_KEY = "mytracker_shortcuts_v1";
+const shortcutForm = document.getElementById("shortcut-form");
+const shortcutLabel = document.getElementById("shortcut-label");
+const shortcutUrl = document.getElementById("shortcut-url");
+const customShortcutsEl = document.getElementById("custom-shortcuts");
+
+function loadShortcuts() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SHORTCUTS_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveShortcuts(list) {
+  localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(list));
+}
+
+function renderShortcuts() {
+  if (!customShortcutsEl) return;
+  customShortcutsEl.innerHTML = "";
+
+  loadShortcuts().forEach((item, idx) => {
+    const link = document.createElement("a");
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.className = "btn-secondary";
+    link.textContent = item.label;
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn-ghost";
+    removeBtn.textContent = "×";
+    removeBtn.title = `Remove ${item.label}`;
+    removeBtn.addEventListener("click", () => {
+      const next = loadShortcuts().filter((_, i) => i !== idx);
+      saveShortcuts(next);
+      renderShortcuts();
+    });
+
+    customShortcutsEl.append(link, removeBtn);
+  });
+}
+
+shortcutForm?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const label = (shortcutLabel?.value || "").trim();
+  const rawUrl = (shortcutUrl?.value || "").trim();
+  if (!label || !rawUrl) return;
+
+  const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+  const next = [...loadShortcuts(), { label, url: normalizedUrl }];
+  saveShortcuts(next);
+
+  if (shortcutLabel) shortcutLabel.value = "";
+  if (shortcutUrl) shortcutUrl.value = "";
+  renderShortcuts();
+});
+
+renderShortcuts();
+
+// --- ASSISTANT UI & LOCAL COMMAND EXECUTOR ---
+const aiForm = document.getElementById("ai-form");
+const aiInput = document.getElementById("ai-input");
+const aiMessages = document.getElementById("ai-messages");
+const aiKeyInput = document.getElementById("ai-key-input");
+
+// Choose "gemini-4-hydrogen" (fast + smart) or "gemini-4-carbon" (deepest reasoning)
+const GEMINI_MODEL = "gemini-4-hydrogen";
+let aiChatHistory = [];
+
+if (aiKeyInput) {
+  aiKeyInput.value = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+  aiKeyInput.addEventListener("change", () => {
+    const val = aiKeyInput.value.trim();
+    if (val) {
+      localStorage.setItem(GEMINI_KEY_STORAGE, val);
+    } else {
+      localStorage.removeItem(GEMINI_KEY_STORAGE);
+    }
+  });
+}
+
+function appendAiMessage(role, text, sources = []) {
+  if (!aiMessages) return;
+  const bubble = document.createElement("div");
+  bubble.className = `ai-msg ai-msg-${role}`;
+  bubble.textContent = text;
+
+  if (sources.length > 0) {
+    const srcWrap = document.createElement("div");
+    srcWrap.className = "small-text muted";
+    srcWrap.style.marginTop = "0.4rem";
+    srcWrap.textContent = "Sources: ";
+    sources.forEach((s, i) => {
+      const a = document.createElement("a");
+      a.href = s.uri;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = s.title || `Source ${i + 1}`;
+      a.style.marginRight = "0.6rem";
+      srcWrap.appendChild(a);
+    });
+    bubble.appendChild(srcWrap);
+  }
+
+  aiMessages.appendChild(bubble);
+  aiMessages.scrollTop = aiMessages.scrollHeight;
+  return bubble;
+}
+
+function buildSystemInstruction() {
+  const now = new Date().toLocaleString("en-IN", {
+    dateStyle: "full",
+    timeStyle: "short"
+  });
+  const tasksSummary = state.tasks.length
+    ? state.tasks.map((t) => `- [${t.done ? "x" : " "}] ${t.title}`).join("\n")
+    : "No tasks yet.";
+  const learningSummary = state.learning.length
+    ? state.learning.map((l) => `- ${l.topic}: ${l.progress}%`).join("\n")
+    : "No learning topics yet.";
+  const currentNote = localStorage.getItem("tracker_personal_note") || "";
+  const currentTag = localStorage.getItem("tracker_interest_tag") || "";
+
+  return `You are a sharp, warm, direct personal AI peer built into the user's private workspace app.
+Current local date & time: ${now}.
+
+Rules:
+- Be direct, practical, and helpful—answer first without filler or lecturing.
+- Default to Indian English, ₹/INR, and metric units unless asked otherwise.
+- You have full control over the user's workspace via function tools AND live web access via Google Search.
+- When the user asks to add/complete/delete a task, update study progress, save notes, open a website/app (YouTube, Google, music, etc.), or list/open a saved PDF, call the appropriate tool immediately.
+
+Live Workspace Snapshot:
+Tasks:
+${tasksSummary}
+
+Learning Progress:
+${learningSummary}
+
+Focus Tag: ${currentTag || "None"}
+Saved Note: ${currentNote || "Empty"}`;
+}
+
+async function runAppCommand(name, args = {}) {
+  if (name === "add_task") {
+    const title = String(args.title || "").trim();
+    if (!title) return { ok: false, error: "Task title is required." };
+    state.tasks.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title,
+      done: false
+    });
+    saveState(state);
+    loadTasks();
+    return { ok: true, action: "add_task", title };
+  }
+
+  if (name === "toggle_task") {
+    const query = String(args.title || "").trim().toLowerCase();
+    const task =
+      state.tasks.find((t) => t.id === args.id) ||
+      state.tasks.find((t) => t.title.toLowerCase().includes(query));
+    if (!task) return { ok: false, error: "Matching task not found." };
+    task.done = !task.done;
+    saveState(state);
+    loadTasks();
+    return { ok: true, action: "toggle_task", title: task.title, done: task.done };
+  }
+
+  if (name === "delete_task") {
+    const query = String(args.title || "").trim().toLowerCase();
+    const idx = state.tasks.findIndex((t) => t.title.toLowerCase().includes(query));
+    if (idx === -1) return { ok: false, error: "Matching task not found." };
+    const [removed] = state.tasks.splice(idx, 1);
+    saveState(state);
+    loadTasks();
+    return { ok: true, action: "delete_task", title: removed.title };
+  }
+
+  if (name === "set_learning_progress") {
+    const topic = String(args.topic || "").trim();
+    if (!topic) return { ok: false, error: "Learning topic is required." };
+    const progress = Math.max(0, Math.min(100, Number(args.progress) || 0));
+    const existing = state.learning.find(
+      (item) => item.topic.toLowerCase() === topic.toLowerCase()
+    );
+    if (existing) {
+      existing.progress = progress;
+    } else {
+      state.learning.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        topic,
+        progress
+      });
+    }
+    saveState(state);
+    loadLearning();
+    return { ok: true, action: "set_learning_progress", topic, progress };
+  }
+
+  if (name === "save_note") {
+    const noteText = String(args.note ?? "");
+    const tagText =
+      args.tag !== undefined ? String(args.tag).trim() : (interestTag?.value.trim() || "");
+    localStorage.setItem("tracker_personal_note", noteText);
+    localStorage.setItem("tracker_interest_tag", tagText);
+    loadLocalNotes();
+    return { ok: true, action: "save_note", tag: tagText };
+  }
+
+  if (name === "open_url") {
+    const rawUrl = String(args.url || "").trim();
+    if (!rawUrl) return { ok: false, error: "URL is required." };
+    const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    window.open(url, "_blank", "noopener");
+    return { ok: true, action: "open_url", url };
+  }
+
+  if (name === "manage_pdfs") {
+    const pdfs = await getAllPdfsFromDb();
+    if (args.action === "list") {
+      return {
+        ok: true,
+        pdfs: pdfs.map((p) => ({ id: p.id, name: p.name, size: formatBytes(p.size) }))
+      };
+    }
+    if (args.action === "open") {
+      const q = String(args.name || "").trim().toLowerCase();
+      const match = pdfs.find((p) => p.name.toLowerCase().includes(q));
+      if (!match) return { ok: false, error: "PDF not found in vault." };
+      openPdfViewer(match);
+      return { ok: true, opened: match.name };
+    }
+    return { ok: false, error: "Use action 'list' or 'open'." };
+  }
+
+  return { ok: false, error: `Unknown command: ${name}` };
+}
+
+const GEMINI_TOOLS = [
+  { googleSearch: {} },
+  {
+    functionDeclarations: [
+      {
+        name: "add_task",
+        description: "Add a new to-do task to the user's daily task list.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", description: "Short task description." }
+          },
+          required: ["title"]
+        }
+      },
+      {
+        name: "toggle_task",
+        description: "Mark an existing task done or undone by title.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", description: "Full or partial task title." }
+          },
+          required: ["title"]
+        }
+      },
+      {
+        name: "delete_task",
+        description: "Delete a task from the daily task list by title.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", description: "Full or partial task title to remove." }
+          },
+          required: ["title"]
+        }
+      },
+      {
+        name: "set_learning_progress",
+        description: "Add or update a learning topic's completion percentage (0-100).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            topic: { type: "STRING", description: "Subject or skill name." },
+            progress: { type: "NUMBER", description: "Percentage from 0 to 100." }
+          },
+          required: ["topic", "progress"]
+        }
+      },
+      {
+        name: "save_note",
+        description: "Save text to the user's personal scratchpad note and optional focus tag.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            note: { type: "STRING", description: "Note text to save." },
+            tag: { type: "STRING", description: "Optional focus tag." }
+          },
+          required: ["note"]
+        }
+      },
+      {
+        name: "open_url",
+        description: "Open any website, search query, YouTube, or music app in a new tab.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            url: { type: "STRING", description: "Full HTTPS URL to open." }
+          },
+          required: ["url"]
+        }
+      },
+      {
+        name: "manage_pdfs",
+        description: "List saved PDFs in the user's vault or open one by filename.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            action: { type: "STRING", description: "'list' or 'open'" },
+            name: { type: "STRING", description: "Partial filename when action is 'open'." }
+          },
+          required: ["action"]
+        }
+      }
+    ]
+  }
+];
+
+async function sendToGemini(promptText) {
+  const apiKey =
+    (aiKeyInput?.value || "").trim() ||
+    localStorage.getItem(GEMINI_KEY_STORAGE) ||
+    "";
+
+  if (!apiKey) {
+    appendAiMessage("assistant", "Paste your Gemini API key in the Assistant key field first.");
+    return;
+  }
+
+  localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+  aiChatHistory.push({ role: "user", parts: [{ text: promptText }] });
+  if (aiChatHistory.length > 20) aiChatHistory = aiChatHistory.slice(-20);
+
+  const thinkingBubble = appendAiMessage("assistant", "Thinking...");
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  try {
+    // Loop up to 4 tool turns if the model chains multiple commands
+    for (let step = 0; step < 4; step++) {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
+          contents: aiChatHistory,
+          tools: GEMINI_TOOLS
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        thinkingBubble?.remove();
+        appendAiMessage("assistant", data?.error?.message || `API error (${res.status}).`);
+        return;
+      }
+
+      const candidate = data?.candidates?.[0];
+      const modelContent = candidate?.content;
+      const parts = modelContent?.parts || [];
+      if (modelContent) aiChatHistory.push(modelContent);
+
+      const fnCalls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
+
+      if (fnCalls.length > 0) {
+        const responseParts = [];
+        for (const call of fnCalls) {
+          const result = await runAppCommand(call.name, call.args || {});
+          responseParts.push({
+            functionResponse: {
+              name: call.name,
+              response: result
+            }
+          });
+        }
+        aiChatHistory.push({ role: "user", parts: responseParts });
+        continue;
+      }
+
+      const replyText =
+        parts.filter((p) => p.text).map((p) => p.text).join("\n").trim() ||
+        "Done.";
+
+      const chunks = candidate?.groundingMetadata?.groundingChunks || [];
+      const sources = chunks
+        .filter((c) => c.web?.uri)
+        .map((c) => ({ title: c.web.title, uri: c.web.uri }))
+        .slice(0, 4);
+
+      thinkingBubble?.remove();
+      appendAiMessage("assistant", replyText, sources);
+      return;
+    }
+
+    thinkingBubble?.remove();
+    appendAiMessage("assistant", "Completed actions.");
+  } catch (err) {
+    console.error(err);
+    thinkingBubble?.remove();
+    appendAiMessage("assistant", "Network error while contacting Gemini.");
+  }
+}
+
+aiForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const promptText = (aiInput?.value || "").trim();
+  if (!promptText) return;
+
+  appendAiMessage("user", promptText);
+  if (aiInput) aiInput.value = "";
+  await sendToGemini(promptText);
+});

@@ -1,6 +1,7 @@
 const STORAGE_KEY = "mytracker_data_v1";
 const SESSION_UNLOCK_KEY = "mytracker_unlocked_v1";
 const PIN_STORAGE_KEY = "mytracker_pin_v1";
+const GEMINI_KEY_STORAGE = "mytracker_gemini_key_v1";
 const DEFAULT_PIN = "1234"; // Change this to your preferred PIN
 
 const lockScreen = document.getElementById("lock-screen");
@@ -26,13 +27,15 @@ const personalNote = document.getElementById("personal-note");
 const saveNoteBtn = document.getElementById("save-note-btn");
 const noteStatus = document.getElementById("note-status");
 
-document.getElementById("date-heading").textContent = new Date().toLocaleDateString("en-IN", {
-  weekday: "long",
-  day: "numeric",
-  month: "short"
-});
+const dateHeading = document.getElementById("date-heading");
+if (dateHeading) {
+  dateHeading.textContent = new Date().toLocaleDateString("en-IN", {
+    weekday: "long",
+    day: "numeric",
+    month: "short"
+  });
+}
 
-// Why: localStorage stores strings only, so JSON.parse converts saved text back into JS objects/arrays.
 function loadState() {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (!raw) {
@@ -50,7 +53,6 @@ function loadState() {
   }
 }
 
-// Why: JSON.stringify serializes JS state into text so the browser can persist it locally.
 function saveState(nextState) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
 }
@@ -63,44 +65,49 @@ function getActivePin() {
 
 function showLock() {
   sessionStorage.removeItem(SESSION_UNLOCK_KEY);
-  dashboard.classList.add("hidden");
-  lockScreen.classList.remove("hidden");
-  pinInput.value = "";
-  pinInput.focus();
+  dashboard?.classList.add("hidden");
+  lockScreen?.classList.remove("hidden");
+  if (pinInput) {
+    pinInput.value = "";
+    pinInput.focus();
+  }
 }
 
 function showDashboard() {
   sessionStorage.setItem(SESSION_UNLOCK_KEY, "true");
-  lockScreen.classList.add("hidden");
-  dashboard.classList.remove("hidden");
-  pinError.textContent = "";
+  lockScreen?.classList.add("hidden");
+  dashboard?.classList.remove("hidden");
+  if (pinError) pinError.textContent = "";
   loadLocalNotes();
   loadAllData();
+  renderPdfList();
 }
 
-pinForm.addEventListener("submit", (e) => {
+pinForm?.addEventListener("submit", (e) => {
   e.preventDefault();
-  pinError.textContent = "";
-  const enteredPin = pinInput.value.trim();
+  if (pinError) pinError.textContent = "";
+  const enteredPin = (pinInput?.value || "").trim();
 
   if (enteredPin === getActivePin()) {
     showDashboard();
-  } else {
+  } else if (pinError) {
     pinError.textContent = "Incorrect PIN. Try again.";
   }
 });
 
-lockBtn.addEventListener("click", () => {
+lockBtn?.addEventListener("click", () => {
   showLock();
 });
 
-refreshBtn.addEventListener("click", () => {
+refreshBtn?.addEventListener("click", () => {
   state = loadState();
   loadAllData();
+  renderPdfList();
 });
 
 // --- TASKS ---
 function loadTasks() {
+  if (!taskList || !taskStats) return;
   taskList.innerHTML = "";
   let completed = 0;
 
@@ -145,12 +152,11 @@ function loadTasks() {
   taskStats.textContent = `${completed} / ${state.tasks.length} done`;
 }
 
-taskForm.addEventListener("submit", (e) => {
+taskForm?.addEventListener("submit", (e) => {
   e.preventDefault();
-  const title = taskInput.value.trim();
+  const title = (taskInput?.value || "").trim();
   if (!title) return;
 
-  // Why: A unique ID lets checkboxes and Delete buttons target the exact task object.
   state.tasks.push({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title,
@@ -158,12 +164,13 @@ taskForm.addEventListener("submit", (e) => {
   });
 
   saveState(state);
-  taskInput.value = "";
+  if (taskInput) taskInput.value = "";
   loadTasks();
 });
 
 // --- LEARNING ---
 function loadLearning() {
+  if (!learningList) return;
   learningList.innerHTML = "";
 
   state.learning.forEach((item) => {
@@ -197,7 +204,6 @@ function loadLearning() {
     slider.max = "100";
     slider.value = item.progress;
 
-    // Why: "input" updates the UI smoothly while dragging; "change" saves once released.
     slider.addEventListener("input", () => {
       pctSpan.textContent = `${slider.value}%`;
       fill.style.width = `${slider.value}%`;
@@ -213,10 +219,10 @@ function loadLearning() {
   });
 }
 
-learningForm.addEventListener("submit", (e) => {
+learningForm?.addEventListener("submit", (e) => {
   e.preventDefault();
-  const topic = topicInput.value.trim();
-  const progress = Math.max(0, Math.min(100, Number(progressInput.value) || 0));
+  const topic = (topicInput?.value || "").trim();
+  const progress = Math.max(0, Math.min(100, Number(progressInput?.value) || 0));
   if (!topic) return;
 
   state.learning.push({
@@ -226,24 +232,26 @@ learningForm.addEventListener("submit", (e) => {
   });
 
   saveState(state);
-  topicInput.value = "";
-  progressInput.value = "0";
+  if (topicInput) topicInput.value = "";
+  if (progressInput) progressInput.value = "0";
   loadLearning();
 });
 
 // --- PERSONAL NOTES (Device localStorage) ---
 function loadLocalNotes() {
-  interestTag.value = localStorage.getItem("tracker_interest_tag") || "";
-  personalNote.value = localStorage.getItem("tracker_personal_note") || "";
+  if (interestTag) interestTag.value = localStorage.getItem("tracker_interest_tag") || "";
+  if (personalNote) personalNote.value = localStorage.getItem("tracker_personal_note") || "";
 }
 
-saveNoteBtn.addEventListener("click", () => {
-  localStorage.setItem("tracker_interest_tag", interestTag.value.trim());
-  localStorage.setItem("tracker_personal_note", personalNote.value);
-  noteStatus.textContent = "Saved locally.";
-  setTimeout(() => {
-    noteStatus.textContent = "";
-  }, 2000);
+saveNoteBtn?.addEventListener("click", () => {
+  localStorage.setItem("tracker_interest_tag", (interestTag?.value || "").trim());
+  localStorage.setItem("tracker_personal_note", personalNote?.value || "");
+  if (noteStatus) {
+    noteStatus.textContent = "Saved locally.";
+    setTimeout(() => {
+      noteStatus.textContent = "";
+    }, 2000);
+  }
 });
 
 function loadAllData() {
@@ -251,30 +259,33 @@ function loadAllData() {
   loadLearning();
 }
 
-// Why: On page load, restore the dashboard if unlocked in this browser tab, otherwise show the PIN screen.
-if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === "true") {
-  showDashboard();
-} else {
-  showLock();
-}
-
-// --- ASSISTANT UI REFERENCES ---
-// Why: Querying once gives us direct handles to append chat bubbles, read prompts, and clear the input.
+// --- ASSISTANT UI & LOCAL COMMAND EXECUTOR ---
 const aiForm = document.getElementById("ai-form");
 const aiInput = document.getElementById("ai-input");
 const aiMessages = document.getElementById("ai-messages");
+const aiKeyInput = document.getElementById("ai-key-input");
+
+if (aiKeyInput) {
+  aiKeyInput.value = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+  aiKeyInput.addEventListener("change", () => {
+    const val = aiKeyInput.value.trim();
+    if (val) {
+      localStorage.setItem(GEMINI_KEY_STORAGE, val);
+    } else {
+      localStorage.removeItem(GEMINI_KEY_STORAGE);
+    }
+  });
+}
 
 function appendAiMessage(role, text) {
   if (!aiMessages) return;
   const bubble = document.createElement("div");
   bubble.className = `ai-msg ai-msg-${role}`;
-  bubble.textContent = text; // Why: textContent prevents untrusted strings from injecting raw HTML tags.
+  bubble.textContent = text;
   aiMessages.appendChild(bubble);
-  aiMessages.scrollTop = aiMessages.scrollHeight; // Why: Keeps newest replies visible automatically.
+  aiMessages.scrollTop = aiMessages.scrollHeight;
 }
 
-// --- LOCAL COMMAND EXECUTOR ---
-// Why: Centralizing mutations here keeps state, localStorage, and UI rendering in sync after every command.
 function runAppCommand(name, args = {}) {
   if (name === "add_task") {
     const title = String(args.title || "").trim();
@@ -333,17 +344,13 @@ function runAppCommand(name, args = {}) {
 
     localStorage.setItem("tracker_personal_note", noteText);
     localStorage.setItem("tracker_interest_tag", tagText);
-    if (typeof loadLocalNotes === "function") {
-      loadLocalNotes();
-    }
+    loadLocalNotes();
     return { ok: true, action: "save_note", tag: tagText };
   }
 
   return { ok: false, error: `Unknown command: ${name}` };
 }
 
-// --- GEMINI FUNCTION DECLARATIONS ---
-// Why: Tells the Gemini model what functions exist, what each one does, and what argument types it expects.
 const GEMINI_TOOLS = [
   {
     functionDeclarations: [
@@ -353,10 +360,7 @@ const GEMINI_TOOLS = [
         parameters: {
           type: "OBJECT",
           properties: {
-            title: {
-              type: "STRING",
-              description: "Short description of the task to add."
-            }
+            title: { type: "STRING", description: "Short description of the task to add." }
           },
           required: ["title"]
         }
@@ -367,14 +371,8 @@ const GEMINI_TOOLS = [
         parameters: {
           type: "OBJECT",
           properties: {
-            title: {
-              type: "STRING",
-              description: "Task title or part of the task title to match."
-            },
-            id: {
-              type: "STRING",
-              description: "Exact task ID if known."
-            }
+            title: { type: "STRING", description: "Task title or part of the task title to match." },
+            id: { type: "STRING", description: "Exact task ID if known." }
           }
         }
       },
@@ -384,14 +382,8 @@ const GEMINI_TOOLS = [
         parameters: {
           type: "OBJECT",
           properties: {
-            topic: {
-              type: "STRING",
-              description: "Name of the subject or learning topic."
-            },
-            progress: {
-              type: "NUMBER",
-              description: "Completion percentage between 0 and 100."
-            }
+            topic: { type: "STRING", description: "Name of the subject or learning topic." },
+            progress: { type: "NUMBER", description: "Completion percentage between 0 and 100." }
           },
           required: ["topic", "progress"]
         }
@@ -402,14 +394,8 @@ const GEMINI_TOOLS = [
         parameters: {
           type: "OBJECT",
           properties: {
-            note: {
-              type: "STRING",
-              description: "Full personal note text to save."
-            },
-            tag: {
-              type: "STRING",
-              description: "Optional interest tag."
-            }
+            note: { type: "STRING", description: "Full personal note text to save." },
+            tag: { type: "STRING", description: "Optional interest tag." }
           },
           required: ["note"]
         }
@@ -418,8 +404,96 @@ const GEMINI_TOOLS = [
   }
 ];
 
+async function sendToGemini(promptText) {
+  const apiKey =
+    (aiKeyInput?.value || "").trim() ||
+    localStorage.getItem(GEMINI_KEY_STORAGE) ||
+    "";
 
-runAppCommand("add_task", { title: "Check command gate" })
+  if (!apiKey) {
+    appendAiMessage("assistant", "Paste your Gemini API key in the Assistant key field first.");
+    return;
+  }
+
+  localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+
+  const contents = [
+    {
+      role: "user",
+      parts: [{ text: promptText }]
+    }
+  ];
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents,
+        tools: GEMINI_TOOLS
+      })
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      appendAiMessage("assistant", data?.error?.message || `API error (${res.status}).`);
+      return;
+    }
+
+    const candidate = data?.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
+    const fnCall = parts.find((p) => p.functionCall)?.functionCall;
+
+    if (fnCall) {
+      const result = runAppCommand(fnCall.name, fnCall.args || {});
+      contents.push({
+        role: "model",
+        parts: [{ functionCall: fnCall }]
+      });
+      contents.push({
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              name: fnCall.name,
+              response: result
+            }
+          }
+        ]
+      });
+
+      const followUpRes = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents, tools: GEMINI_TOOLS })
+      });
+      const followUpData = await followUpRes.json();
+      const followUpText =
+        followUpData?.candidates?.[0]?.content?.parts?.find((p) => p.text)?.text ||
+        (result.ok ? `Done: ${fnCall.name}.` : `Error: ${result.error}`);
+      appendAiMessage("assistant", followUpText);
+      return;
+    }
+
+    const replyText = parts.find((p) => p.text)?.text || "No response received.";
+    appendAiMessage("assistant", replyText);
+  } catch (err) {
+    console.error(err);
+    appendAiMessage("assistant", "Network error while contacting Gemini.");
+  }
+}
+
+aiForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const promptText = (aiInput?.value || "").trim();
+  if (!promptText) return;
+
+  appendAiMessage("user", promptText);
+  if (aiInput) aiInput.value = "";
+  await sendToGemini(promptText);
+});
 
 // --- STAGE 2: PDF VAULT & READER (IndexedDB) ---
 const PDF_DB_NAME = "WorkspacePDFVault";
@@ -435,140 +509,4 @@ function openPdfDb() {
         db.createObjectStore(PDF_STORE_NAME, { keyPath: "id", autoIncrement: true });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function savePdfToDb(file) {
-  const db = await openPdfDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(PDF_STORE_NAME, "readwrite");
-    const store = tx.objectStore(PDF_STORE_NAME);
-    store.add({
-      name: file.name,
-      size: file.size,
-      addedAt: new Date().toISOString(),
-      blob: file
-    });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function getAllPdfsFromDb() {
-  const db = await openPdfDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(PDF_STORE_NAME, "readonly");
-    const store = tx.objectStore(PDF_STORE_NAME);
-    const request = store.getAll();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function deletePdfFromDb(id) {
-  const db = await openPdfDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(PDF_STORE_NAME, "readwrite");
-    tx.objectStore(PDF_STORE_NAME).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-function formatBytes(bytes) {
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
-}
-
-async function renderPdfList() {
-  const listEl = document.getElementById("pdf-list");
-  if (!listEl) return;
-
-  const pdfs = await getAllPdfsFromDb();
-  listEl.innerHTML = "";
-
-  if (pdfs.length === 0) {
-    listEl.innerHTML = `<li style="opacity: 0.7; font-size: 0.9rem;">No PDFs saved yet. Tap "+ Upload PDF" to store one.</li>`;
-    return;
-  }
-
-  pdfs.forEach((pdf) => {
-    const li = document.createElement("li");
-    li.className = "pdf-item";
-    li.innerHTML = `
-      <div class="pdf-meta">
-        <span class="pdf-name" title="${pdf.name}">${pdf.name}</span>
-        <span class="pdf-size">${formatBytes(pdf.size)}</span>
-      </div>
-      <div class="pdf-actions">
-        <button type="button" class="btn open-pdf-btn">Open</button>
-        <button type="button" class="btn delete-pdf-btn">Delete</button>
-      </div>
-    `;
-
-    li.querySelector(".open-pdf-btn").addEventListener("click", () => openPdfViewer(pdf));
-    li.querySelector(".delete-pdf-btn").addEventListener("click", async () => {
-      await deletePdfFromDb(pdf.id);
-      closePdfViewer();
-      renderPdfList();
-    });
-
-    listEl.appendChild(li);
-  });
-}
-
-function openPdfViewer(pdfRecord) {
-  const container = document.getElementById("pdf-viewer-container");
-  const titleEl = document.getElementById("pdf-viewer-title");
-  const frameEl = document.getElementById("pdf-frame");
-  const openTabEl = document.getElementById("pdf-open-tab");
-
-  if (currentPdfObjectUrl) {
-    URL.revokeObjectURL(currentPdfObjectUrl);
-  }
-
-  currentPdfObjectUrl = URL.createObjectURL(pdfRecord.blob);
-  titleEl.textContent = pdfRecord.name;
-  frameEl.src = currentPdfObjectUrl;
-  openTabEl.href = currentPdfObjectUrl;
-  container.classList.remove("hidden");
-  container.scrollIntoView({ behavior: "smooth" });
-}
-
-function closePdfViewer() {
-  const container = document.getElementById("pdf-viewer-container");
-  const frameEl = document.getElementById("pdf-frame");
-  if (container) container.classList.add("hidden");
-  if (frameEl) frameEl.src = "";
-  if (currentPdfObjectUrl) {
-    URL.revokeObjectURL(currentPdfObjectUrl);
-    currentPdfObjectUrl = null;
-  }
-}
-
-// Wire up PDF events
-const pdfUploadInput = document.getElementById("pdf-upload");
-const pdfCloseBtn = document.getElementById("pdf-close-btn");
-
-if (pdfUploadInput) {
-  pdfUploadInput.addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    if (file.type !== "application/pdf") {
-      alert("Please select a valid PDF file.");
-      return;
-    }
-    await savePdfToDb(file);
-    pdfUploadInput.value = "";
-    renderPdfList();
-  });
-}
-
-if (pdfCloseBtn) {
-  pdfCloseBtn.addEventListener("click", closePdfViewer);
-}
-
-renderPdfList();
+    request.onsuccess = () => resolve(

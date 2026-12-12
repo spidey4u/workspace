@@ -420,3 +420,155 @@ const GEMINI_TOOLS = [
 
 
 runAppCommand("add_task", { title: "Check command gate" })
+
+// --- STAGE 2: PDF VAULT & READER (IndexedDB) ---
+const PDF_DB_NAME = "WorkspacePDFVault";
+const PDF_STORE_NAME = "pdfs";
+let currentPdfObjectUrl = null;
+
+function openPdfDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(PDF_DB_NAME, 1);
+    request.onupgradeneeded = (event) => {
+      const db = event.target.result;
+      if (!db.objectStoreNames.contains(PDF_STORE_NAME)) {
+        db.createObjectStore(PDF_STORE_NAME, { keyPath: "id", autoIncrement: true });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function savePdfToDb(file) {
+  const db = await openPdfDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE_NAME, "readwrite");
+    const store = tx.objectStore(PDF_STORE_NAME);
+    store.add({
+      name: file.name,
+      size: file.size,
+      addedAt: new Date().toISOString(),
+      blob: file
+    });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function getAllPdfsFromDb() {
+  const db = await openPdfDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE_NAME, "readonly");
+    const store = tx.objectStore(PDF_STORE_NAME);
+    const request = store.getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function deletePdfFromDb(id) {
+  const db = await openPdfDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PDF_STORE_NAME, "readwrite");
+    tx.objectStore(PDF_STORE_NAME).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+async function renderPdfList() {
+  const listEl = document.getElementById("pdf-list");
+  if (!listEl) return;
+
+  const pdfs = await getAllPdfsFromDb();
+  listEl.innerHTML = "";
+
+  if (pdfs.length === 0) {
+    listEl.innerHTML = `<li style="opacity: 0.7; font-size: 0.9rem;">No PDFs saved yet. Tap "+ Upload PDF" to store one.</li>`;
+    return;
+  }
+
+  pdfs.forEach((pdf) => {
+    const li = document.createElement("li");
+    li.className = "pdf-item";
+    li.innerHTML = `
+      <div class="pdf-meta">
+        <span class="pdf-name" title="${pdf.name}">${pdf.name}</span>
+        <span class="pdf-size">${formatBytes(pdf.size)}</span>
+      </div>
+      <div class="pdf-actions">
+        <button type="button" class="btn open-pdf-btn">Open</button>
+        <button type="button" class="btn delete-pdf-btn">Delete</button>
+      </div>
+    `;
+
+    li.querySelector(".open-pdf-btn").addEventListener("click", () => openPdfViewer(pdf));
+    li.querySelector(".delete-pdf-btn").addEventListener("click", async () => {
+      await deletePdfFromDb(pdf.id);
+      closePdfViewer();
+      renderPdfList();
+    });
+
+    listEl.appendChild(li);
+  });
+}
+
+function openPdfViewer(pdfRecord) {
+  const container = document.getElementById("pdf-viewer-container");
+  const titleEl = document.getElementById("pdf-viewer-title");
+  const frameEl = document.getElementById("pdf-frame");
+  const openTabEl = document.getElementById("pdf-open-tab");
+
+  if (currentPdfObjectUrl) {
+    URL.revokeObjectURL(currentPdfObjectUrl);
+  }
+
+  currentPdfObjectUrl = URL.createObjectURL(pdfRecord.blob);
+  titleEl.textContent = pdfRecord.name;
+  frameEl.src = currentPdfObjectUrl;
+  openTabEl.href = currentPdfObjectUrl;
+  container.classList.remove("hidden");
+  container.scrollIntoView({ behavior: "smooth" });
+}
+
+function closePdfViewer() {
+  const container = document.getElementById("pdf-viewer-container");
+  const frameEl = document.getElementById("pdf-frame");
+  if (container) container.classList.add("hidden");
+  if (frameEl) frameEl.src = "";
+  if (currentPdfObjectUrl) {
+    URL.revokeObjectURL(currentPdfObjectUrl);
+    currentPdfObjectUrl = null;
+  }
+}
+
+// Wire up PDF events
+const pdfUploadInput = document.getElementById("pdf-upload");
+const pdfCloseBtn = document.getElementById("pdf-close-btn");
+
+if (pdfUploadInput) {
+  pdfUploadInput.addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.type !== "application/pdf") {
+      alert("Please select a valid PDF file.");
+      return;
+    }
+    await savePdfToDb(file);
+    pdfUploadInput.value = "";
+    renderPdfList();
+  });
+}
+
+if (pdfCloseBtn) {
+  pdfCloseBtn.addEventListener("click", closePdfViewer);
+}
+
+renderPdfList();

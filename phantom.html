@@ -45,19 +45,28 @@
       </div>
     </header>
 
-    <section id="ai-assistant" class="card">
-  <h2>Assistant</h2>
-  <div id="ai-messages" aria-live="polite"></div>
-  <form id="ai-form">
-    <input
-      id="ai-input"
-      type="text"
-      placeholder="Ask a question or give a command (e.g., Add task revise fluid mechanics)..."
-      autocomplete="off"
-    />
-    <button id="ai-send-btn" type="submit">Send</button>
-  </form>
-</section>
+        <section id="ai-assistant" class="card">
+      <div class="card-header">
+        <h2>Assistant</h2>
+        <input
+          id="ai-key-input"
+          type="password"
+          placeholder="Gemini API key (stored locally)"
+          autocomplete="off"
+        />
+      </div>
+      <div id="ai-messages" aria-live="polite"></div>
+      <form id="ai-form" class="inline-form">
+        <input
+          id="ai-input"
+          type="text"
+          placeholder="Ask a question or give a command (e.g., Add task revise fluid mechanics)..."
+          autocomplete="off"
+        />
+        <button id="ai-send-btn" type="submit" class="btn-primary">Send</button>
+      </form>
+    </section>
+
 
     <div class="grid">
       <!-- Daily To-Do Tasks -->

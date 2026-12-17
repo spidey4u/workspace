@@ -744,4 +744,112 @@ const GEMINI_TOOLS = [
         parameters: {
           type: "OBJECT",
           properties: {
-            action: { type: "STRING", description:
+            action: { type: "STRING", description: "'list' or 'open'" },
+            name: { type: "STRING", description: "Partial filename when action is 'open'." }
+          },
+          required: ["action"]
+        }
+      }
+    ]
+  }
+];
+
+async function sendToGemini(promptText) {
+  const apiKey =
+    (aiKeyInput?.value || "").trim() ||
+    localStorage.getItem(GEMINI_KEY_STORAGE) ||
+    "";
+
+  if (!apiKey) {
+    appendAiMessage("assistant", "Paste your Gemini API key in the Assistant key field first.");
+    return;
+  }
+
+  localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+  aiChatHistory.push({ role: "user", parts: [{ text: promptText }] });
+  if (aiChatHistory.length > 20) aiChatHistory = aiChatHistory.slice(-20);
+
+  const thinkingBubble = appendAiMessage("assistant", "Thinking...");
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  try {
+    for (let step = 0; step < 4; step++) {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
+          contents: aiChatHistory,
+          tools: GEMINI_TOOLS
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        thinkingBubble?.remove();
+        appendAiMessage("assistant", data?.error?.message || `API error (${res.status}).`);
+        return;
+      }
+
+      const candidate = data?.candidates?.[0];
+      const modelContent = candidate?.content;
+      const parts = modelContent?.parts || [];
+      if (modelContent) aiChatHistory.push(modelContent);
+
+      const fnCalls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
+
+      if (fnCalls.length > 0) {
+        const responseParts = [];
+        for (const call of fnCalls) {
+          const result = await runAppCommand(call.name, call.args || {});
+          responseParts.push({
+            functionResponse: {
+              name: call.name,
+              response: result
+            }
+          });
+        }
+        aiChatHistory.push({ role: "user", parts: responseParts });
+        continue;
+      }
+
+      const replyText =
+        parts.filter((p) => p.text).map((p) => p.text).join("\n").trim() ||
+        "Done.";
+
+      const chunks = candidate?.groundingMetadata?.groundingChunks || [];
+      const sources = chunks
+        .filter((c) => c.web?.uri)
+        .map((c) => ({ title: c.web.title, uri: c.web.uri }))
+        .slice(0, 4);
+
+      thinkingBubble?.remove();
+      appendAiMessage("assistant", replyText, sources);
+      return;
+    }
+
+    thinkingBubble?.remove();
+    appendAiMessage("assistant", "Completed actions.");
+  } catch (err) {
+    console.error(err);
+    thinkingBubble?.remove();
+    appendAiMessage("assistant", "Network error while contacting Gemini.");
+  }
+}
+
+aiForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const promptText = (aiInput?.value || "").trim();
+  if (!promptText) return;
+
+  appendAiMessage("user", promptText);
+  if (aiInput) aiInput.value = "";
+  await sendToGemini(promptText);
+});
+
+// --- INITIAL BOOT ---
+if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === "true") {
+  showDashboard();
+} else {
+  showLock();
+}

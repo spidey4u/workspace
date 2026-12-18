@@ -1,280 +1,346 @@
-const STORAGE_KEY = "mytracker_data_v1";
+const STORAGE_KEY = "phantom_layers_v2";
 const SESSION_UNLOCK_KEY = "mytracker_unlocked_v1";
-const PIN_STORAGE_KEY = "mytracker_pin_v1";
+const PIN_PBKDF2_STORAGE_KEY = "mytracker_pin_pbkdf2_v1";
+const PIN_SALT_STORAGE_KEY = "mytracker_pin_salt_v1";
 const GEMINI_KEY_STORAGE = "mytracker_gemini_key_v1";
-const DEFAULT_PIN = "1234"; // Change this to your preferred PIN
+const WALLPAPERS_KEY = "phantom_wallpapers_v1";
+const DEFAULT_PIN = "1234";
+const PIN_ITERATIONS = 250000;
+const GEMINI_MODEL = "gemini-3.5-flash-lite"; // Switch to gemini-4-hydrogen if your key has quota
 
+const LAYER_META = {
+  home: {
+    title: "home",
+    defaultWallpaper:
+      "radial-gradient(circle at 20% 20%, #1d4ed8 0%, transparent 45%), radial-gradient(circle at 80% 30%, #7c3aed 0%, transparent 45%), linear-gradient(135deg, #050816, #0f172a)"
+  },
+  study: {
+    title: "chaduvukondi firstuu",
+    defaultWallpaper:
+      "radial-gradient(circle at 15% 25%, #0284c7 0%, transparent 48%), radial-gradient(circle at 85% 75%, #0f766e 0%, transparent 48%), linear-gradient(135deg, #040914, #0c192c)"
+  },
+  reality: {
+    title: "ivanni ayye panulla kanipinchatlede",
+    defaultWallpaper:
+      "radial-gradient(circle at 80% 20%, #be123c 0%, transparent 45%), radial-gradient(circle at 20% 80%, #4338ca 0%, transparent 48%), linear-gradient(135deg, #09040e, #181024)"
+  },
+  balance: {
+    title: "adi undali danitho patu idi undali",
+    defaultWallpaper:
+      "radial-gradient(circle at 25% 20%, #059669 0%, transparent 45%), radial-gradient(circle at 75% 75%, #d97706 0%, transparent 45%), linear-gradient(135deg, #050d0a, #101d19)"
+  }
+};
+
+// --- PBKDF2 PIN SECURITY ---
+function bufferToHex(buffer) {
+  return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function getOrCreateSaltHex() {
+  let salt = localStorage.getItem(PIN_SALT_STORAGE_KEY);
+  if (!salt) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    salt = bufferToHex(bytes.buffer);
+    localStorage.setItem(PIN_SALT_STORAGE_KEY, salt);
+  }
+  return salt;
+}
+
+async function derivePinHash(pin, saltHex, iterations = PIN_ITERATIONS) {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(String(pin).trim()),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: hexToBytes(saltHex), iterations, hash: "SHA-256" },
+    keyMaterial,
+    256
+  );
+  return bufferToHex(bits);
+}
+
+async function setWorkspacePin(newPin) {
+  const saltHex = getOrCreateSaltHex();
+  const hashHex = await derivePinHash(newPin, saltHex, PIN_ITERATIONS);
+  localStorage.setItem(
+    PIN_PBKDF2_STORAGE_KEY,
+    JSON.stringify({ v: 1, iter: PIN_ITERATIONS, hash: hashHex })
+  );
+}
+
+async function verifyWorkspacePin(enteredPin) {
+  const saltHex = getOrCreateSaltHex();
+  let record = null;
+  try {
+    record = JSON.parse(localStorage.getItem(PIN_PBKDF2_STORAGE_KEY) || "null");
+  } catch {
+    record = null;
+  }
+  if (!record?.hash) {
+    const initialHash = await derivePinHash(DEFAULT_PIN, saltHex, PIN_ITERATIONS);
+    record = { v: 1, iter: PIN_ITERATIONS, hash: initialHash };
+    localStorage.setItem(PIN_PBKDF2_STORAGE_KEY, JSON.stringify(record));
+  }
+  const candidate = await derivePinHash(enteredPin, saltHex, record.iter || PIN_ITERATIONS);
+  return candidate === record.hash;
+}
+
+// --- STATE ---
+function loadState() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (parsed && parsed.layers) return parsed;
+  } catch { /* fall through */ }
+  return {
+    layers: { study: [], reality: [], balance: [] },
+    notes: ""
+  };
+}
+
+function saveState() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function loadWallpapers() {
+  try {
+    return JSON.parse(localStorage.getItem(WALLPAPERS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+let state = loadState();
+let activeLayer = "home";
+let aiChatHistory = [];
+
+// --- DOM ---
+const wallpaperBg = document.getElementById("wallpaper-bg");
 const lockScreen = document.getElementById("lock-screen");
-const dashboard = document.getElementById("dashboard");
+const appShell = document.getElementById("app-shell");
 const pinForm = document.getElementById("pin-form");
 const pinInput = document.getElementById("pin-input");
 const pinError = document.getElementById("pin-error");
-const lockBtn = document.getElementById("lock-btn");
-const refreshBtn = document.getElementById("refresh-btn");
 
-const taskForm = document.getElementById("task-form");
-const taskInput = document.getElementById("task-input");
-const taskList = document.getElementById("task-list");
-const taskStats = document.getElementById("task-stats");
+const layerHome = document.getElementById("layer-home");
+const layerDetail = document.getElementById("layer-detail");
+const detailLayerTitle = document.getElementById("detail-layer-title");
+const layerTaskForm = document.getElementById("layer-task-form");
+const layerTaskInput = document.getElementById("layer-task-input");
+const layerTaskList = document.getElementById("layer-task-list");
+const layerCardsContainer = document.getElementById("layer-cards-container");
+const layerEmptyHint = document.getElementById("layer-empty-hint");
+const pdfDrawer = document.getElementById("pdf-drawer");
 
-const learningForm = document.getElementById("learning-form");
-const topicInput = document.getElementById("topic-input");
-const progressInput = document.getElementById("progress-input");
-const learningList = document.getElementById("learning-list");
+const settingsModal = document.getElementById("settings-modal");
+const aiKeyInput = document.getElementById("ai-key-input");
+const chatDrawer = document.getElementById("chat-drawer");
+const aiMessages = document.getElementById("ai-messages");
+const aiForm = document.getElementById("ai-form");
+const aiInput = document.getElementById("ai-input");
 
-const interestTag = document.getElementById("interest-tag");
-const personalNote = document.getElementById("personal-note");
-const saveNoteBtn = document.getElementById("save-note-btn");
-const noteStatus = document.getElementById("note-status");
+// --- WALLPAPER & LAYER NAVIGATION ---
+function applyWallpaper(layerKey) {
+  const custom = loadWallpapers()[layerKey];
+  if (custom) {
+    wallpaperBg.style.backgroundImage = `url("${custom}")`;
+  } else {
+    wallpaperBg.style.backgroundImage = LAYER_META[layerKey]?.defaultWallpaper || LAYER_META.home.defaultWallpaper;
+  }
+}
 
-const dateHeading = document.getElementById("date-heading");
-if (dateHeading) {
-  dateHeading.textContent = new Date().toLocaleDateString("en-IN", {
-    weekday: "long",
+function openLayer(layerKey) {
+  activeLayer = layerKey;
+  applyWallpaper(layerKey);
+
+  if (layerKey === "home") {
+    layerHome.classList.remove("hidden");
+    layerDetail.classList.add("hidden");
+    return;
+  }
+
+  layerHome.classList.add("hidden");
+  layerDetail.classList.remove("hidden");
+  detailLayerTitle.textContent = LAYER_META[layerKey]?.title || layerKey;
+  renderLayerTasks();
+}
+
+document.querySelectorAll("[data-open-layer]").forEach((btn) => {
+  btn.addEventListener("click", () => openLayer(btn.dataset.openLayer));
+});
+
+document.getElementById("back-home-btn")?.addEventListener("click", () => openLayer("home"));
+document.getElementById("open-pdf-drawer-btn")?.addEventListener("click", () => {
+  pdfDrawer.classList.toggle("hidden");
+  renderPdfList();
+});
+
+// --- LIVE CLOCK & TIMER ---
+function updateClock() {
+  const now = new Date();
+  document.getElementById("live-time").textContent = now.toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  });
+  document.getElementById("live-date").textContent = now.toLocaleDateString("en-IN", {
+    weekday: "short",
     day: "numeric",
     month: "short"
   });
 }
+setInterval(updateClock, 1000);
+updateClock();
 
-function loadState() {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) {
-    return { tasks: [], learning: [] };
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    return {
-      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-      learning: Array.isArray(parsed.learning) ? parsed.learning : []
-    };
-  } catch (err) {
-    console.error("Could not parse saved data:", err);
-    return { tasks: [], learning: [] };
-  }
+let timerSeconds = 0;
+let timerInterval = null;
+function renderTimer() {
+  const mins = String(Math.floor(timerSeconds / 60)).padStart(2, "0");
+  const secs = String(timerSeconds % 60).padStart(2, "0");
+  document.getElementById("timer-display").textContent = `${mins}:${secs}`;
 }
-
-function saveState(nextState) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-}
-
-let state = loadState();
-
-function getActivePin() {
-  return localStorage.getItem(PIN_STORAGE_KEY) || DEFAULT_PIN;
-}
-
-function showLock() {
-  sessionStorage.removeItem(SESSION_UNLOCK_KEY);
-  dashboard?.classList.add("hidden");
-  lockScreen?.classList.remove("hidden");
-  if (pinInput) {
-    pinInput.value = "";
-    pinInput.focus();
-  }
-}
-
-function showDashboard() {
-  sessionStorage.setItem(SESSION_UNLOCK_KEY, "true");
-  lockScreen?.classList.add("hidden");
-  dashboard?.classList.remove("hidden");
-  if (pinError) pinError.textContent = "";
-  loadLocalNotes();
-  loadAllData();
-  renderPdfList();
-}
-
-pinForm?.addEventListener("submit", (e) => {
-  e.preventDefault();
-  if (pinError) pinError.textContent = "";
-  const enteredPin = (pinInput?.value || "").trim();
-
-  if (enteredPin === getActivePin()) {
-    showDashboard();
-  } else if (pinError) {
-    pinError.textContent = "Incorrect PIN. Try again.";
+document.getElementById("timer-toggle")?.addEventListener("click", () => {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  } else {
+    timerInterval = setInterval(() => {
+      timerSeconds += 1;
+      renderTimer();
+    }, 1000);
   }
 });
-
-lockBtn?.addEventListener("click", () => {
-  showLock();
+document.getElementById("timer-reset")?.addEventListener("click", () => {
+  clearInterval(timerInterval);
+  timerInterval = null;
+  timerSeconds = 0;
+  renderTimer();
 });
 
-refreshBtn?.addEventListener("click", () => {
-  state = loadState();
-  loadAllData();
-  renderPdfList();
-});
+// --- ADJUSTABLE TASKS & PROGRESS CARDS (Slide 2) ---
+function renderLayerTasks() {
+  if (activeLayer === "home") return;
+  const tasks = state.layers[activeLayer] || [];
+  layerTaskList.innerHTML = "";
+  layerCardsContainer.innerHTML = "";
+  layerEmptyHint.classList.toggle("hidden", tasks.length > 0);
 
-// --- TASKS ---
-function loadTasks() {
-  if (!taskList || !taskStats) return;
-  taskList.innerHTML = "";
-  let completed = 0;
-
-  state.tasks.forEach((t) => {
-    if (t.done) completed += 1;
-
+  tasks.forEach((task) => {
+    // Left To-Do List item
     const li = document.createElement("li");
-    li.className = "task-item";
+    li.className = "todo-item";
 
     const left = document.createElement("div");
-    left.className = "task-left";
+    left.className = "todo-left";
 
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = Boolean(t.done);
-    checkbox.addEventListener("change", () => {
-      t.done = checkbox.checked;
-      saveState(state);
-      loadTasks();
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = task.progress === 100;
+    cb.addEventListener("change", () => {
+      task.progress = cb.checked ? 100 : 0;
+      saveState();
+      renderLayerTasks();
     });
 
     const span = document.createElement("span");
-    span.textContent = t.title;
-    if (t.done) span.classList.add("task-done");
+    span.textContent = task.title;
+    if (task.progress === 100) span.classList.add("task-done");
+    left.append(cb, span);
 
-    left.append(checkbox, span);
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-danger";
-    delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", () => {
-      state.tasks = state.tasks.filter((item) => item.id !== t.id);
-      saveState(state);
-      loadTasks();
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn-danger";
+    del.textContent = "×";
+    del.addEventListener("click", () => {
+      state.layers[activeLayer] = state.layers[activeLayer].filter((t) => t.id !== task.id);
+      saveState();
+      renderLayerTasks();
     });
 
-    li.append(left, delBtn);
-    taskList.appendChild(li);
-  });
+    li.append(left, del);
+    layerTaskList.appendChild(li);
 
-  taskStats.textContent = `${completed} / ${state.tasks.length} done`;
-}
+    // Right Floating Progress Card
+    const card = document.createElement("div");
+    card.className = "glass-card progress-card";
 
-taskForm?.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const title = (taskInput?.value || "").trim();
-  if (!title) return;
+    const titleEl = document.createElement("div");
+    titleEl.className = "progress-card-title";
+    titleEl.textContent = task.title;
 
-  state.tasks.push({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    title,
-    done: false
-  });
-
-  saveState(state);
-  if (taskInput) taskInput.value = "";
-  loadTasks();
-});
-
-// --- LEARNING ---
-function loadLearning() {
-  if (!learningList) return;
-  learningList.innerHTML = "";
-
-  state.learning.forEach((item) => {
-    const wrap = document.createElement("div");
-    wrap.className = "learning-item";
-
-    const top = document.createElement("div");
-    top.className = "learning-top";
-
-    const topicSpan = document.createElement("span");
-    topicSpan.textContent = item.topic;
-
-    const pctSpan = document.createElement("span");
-    pctSpan.textContent = `${item.progress}%`;
-
-    top.append(topicSpan, pctSpan);
-
-    const track = document.createElement("div");
-    track.className = "progress-track";
+    const pillWrap = document.createElement("div");
+    pillWrap.className = "progress-pill-wrap";
     const fill = document.createElement("div");
-    fill.className = "progress-fill";
-    fill.style.width = `${item.progress}%`;
-    track.appendChild(fill);
-
-    const controls = document.createElement("div");
-    controls.className = "learning-controls";
+    fill.className = "progress-pill-fill";
+    fill.style.width = `${task.progress}%`;
+    const label = document.createElement("span");
+    label.className = "progress-pill-label";
+    label.textContent = `progress • ${task.progress}%`;
+    pillWrap.append(fill, label);
 
     const slider = document.createElement("input");
     slider.type = "range";
     slider.min = "0";
     slider.max = "100";
-    slider.value = item.progress;
-
+    slider.value = task.progress;
+    slider.className = "progress-slider";
     slider.addEventListener("input", () => {
-      pctSpan.textContent = `${slider.value}%`;
       fill.style.width = `${slider.value}%`;
+      label.textContent = `progress • ${slider.value}%`;
     });
     slider.addEventListener("change", () => {
-      item.progress = Number(slider.value);
-      saveState(state);
+      task.progress = Number(slider.value);
+      saveState();
+      renderLayerTasks();
     });
 
-    controls.appendChild(slider);
-    wrap.append(top, track, controls);
-    learningList.appendChild(wrap);
+    card.append(titleEl, pillWrap, slider);
+    layerCardsContainer.appendChild(card);
   });
 }
 
-learningForm?.addEventListener("submit", (e) => {
+layerTaskForm?.addEventListener("submit", (e) => {
   e.preventDefault();
-  const topic = (topicInput?.value || "").trim();
-  const progress = Math.max(0, Math.min(100, Number(progressInput?.value) || 0));
-  if (!topic) return;
-
-  state.learning.push({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    topic,
-    progress
+  const title = (layerTaskInput.value || "").trim();
+  if (!title || activeLayer === "home") return;
+  state.layers[activeLayer].push({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title,
+    progress: 0
   });
-
-  saveState(state);
-  if (topicInput) topicInput.value = "";
-  if (progressInput) progressInput.value = "0";
-  loadLearning();
+  saveState();
+  layerTaskInput.value = "";
+  renderLayerTasks();
 });
 
-// --- PERSONAL NOTES (Device localStorage) ---
-function loadLocalNotes() {
-  if (interestTag) interestTag.value = localStorage.getItem("tracker_interest_tag") || "";
-  if (personalNote) personalNote.value = localStorage.getItem("tracker_personal_note") || "";
-}
-
-saveNoteBtn?.addEventListener("click", () => {
-  localStorage.setItem("tracker_interest_tag", (interestTag?.value || "").trim());
-  localStorage.setItem("tracker_personal_note", personalNote?.value || "");
-  if (noteStatus) {
-    noteStatus.textContent = "Saved locally.";
-    setTimeout(() => {
-      noteStatus.textContent = "";
-    }, 2000);
-  }
-});
-
-function loadAllData() {
-  loadTasks();
-  loadLearning();
-}
-
-// --- STAGE 2: PDF VAULT & READER (IndexedDB) ---
+// --- PDF VAULT (IndexedDB) ---
 const PDF_DB_NAME = "WorkspacePDFVault";
 const PDF_STORE_NAME = "pdfs";
 let currentPdfObjectUrl = null;
 
 function openPdfDb() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(PDF_DB_NAME, 1);
-    request.onupgradeneeded = (event) => {
-      const db = event.target.result;
+    const req = indexedDB.open(PDF_DB_NAME, 1);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
       if (!db.objectStoreNames.contains(PDF_STORE_NAME)) {
         db.createObjectStore(PDF_STORE_NAME, { keyPath: "id", autoIncrement: true });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
   });
 }
 
@@ -282,13 +348,7 @@ async function savePdfToDb(file) {
   const db = await openPdfDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE_NAME, "readwrite");
-    const store = tx.objectStore(PDF_STORE_NAME);
-    store.add({
-      name: file.name,
-      size: file.size,
-      addedAt: new Date().toISOString(),
-      blob: file
-    });
+    tx.objectStore(PDF_STORE_NAME).add({ name: file.name, size: file.size, blob: file });
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -298,10 +358,9 @@ async function getAllPdfsFromDb() {
   const db = await openPdfDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PDF_STORE_NAME, "readonly");
-    const store = tx.objectStore(PDF_STORE_NAME);
-    const request = store.getAll();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    const req = tx.objectStore(PDF_STORE_NAME).getAll();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
   });
 }
 
@@ -316,540 +375,330 @@ async function deletePdfFromDb(id) {
 }
 
 function formatBytes(bytes) {
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(2)} MB`;
 }
 
 async function renderPdfList() {
   const listEl = document.getElementById("pdf-list");
   if (!listEl) return;
-
   const pdfs = await getAllPdfsFromDb();
   listEl.innerHTML = "";
-
-  if (pdfs.length === 0) {
-    listEl.innerHTML = `<li class="muted small-text">No PDFs saved yet. Tap "+ Upload PDF" to store one.</li>`;
+  if (!pdfs.length) {
+    listEl.innerHTML = `<li class="muted small-text">No PDFs saved yet.</li>`;
     return;
   }
-
   pdfs.forEach((pdf) => {
     const li = document.createElement("li");
-    li.className = "pdf-item";
-
-    const meta = document.createElement("div");
-    meta.className = "pdf-meta";
-
-    const nameEl = document.createElement("span");
-    nameEl.className = "pdf-name";
-    nameEl.title = pdf.name;
-    nameEl.textContent = pdf.name;
-
-    const sizeEl = document.createElement("span");
-    sizeEl.className = "pdf-size";
-    sizeEl.textContent = formatBytes(pdf.size);
-
-    meta.append(nameEl, sizeEl);
-
+    li.className = "todo-item";
+    const name = document.createElement("span");
+    name.textContent = `${pdf.name} (${formatBytes(pdf.size)})`;
     const actions = document.createElement("div");
-    actions.className = "pdf-actions";
-
+    actions.style.display = "flex";
+    actions.style.gap = "0.4rem";
     const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "btn-secondary";
+    openBtn.className = "btn-glass";
     openBtn.textContent = "Open";
-    openBtn.addEventListener("click", () => openPdfViewer(pdf));
-
+    openBtn.onclick = () => openPdfViewer(pdf);
     const delBtn = document.createElement("button");
-    delBtn.type = "button";
     delBtn.className = "btn-danger";
-    delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", async () => {
+    delBtn.textContent = "×";
+    delBtn.onclick = async () => {
       await deletePdfFromDb(pdf.id);
-      closePdfViewer();
       renderPdfList();
-    });
-
+    };
     actions.append(openBtn, delBtn);
-    li.append(meta, actions);
+    li.append(name, actions);
     listEl.appendChild(li);
   });
 }
 
 function openPdfViewer(pdfRecord) {
-  const container = document.getElementById("pdf-viewer-container");
-  const titleEl = document.getElementById("pdf-viewer-title");
-  const frameEl = document.getElementById("pdf-frame");
-  const openTabEl = document.getElementById("pdf-open-tab");
-
-  if (currentPdfObjectUrl) {
-    URL.revokeObjectURL(currentPdfObjectUrl);
-  }
-
+  if (currentPdfObjectUrl) URL.revokeObjectURL(currentPdfObjectUrl);
   currentPdfObjectUrl = URL.createObjectURL(pdfRecord.blob);
-  if (titleEl) titleEl.textContent = pdfRecord.name;
-  if (frameEl) frameEl.src = currentPdfObjectUrl;
-  if (openTabEl) openTabEl.href = currentPdfObjectUrl;
-  container?.classList.remove("hidden");
-  container?.scrollIntoView({ behavior: "smooth" });
+  document.getElementById("pdf-viewer-title").textContent = pdfRecord.name;
+  document.getElementById("pdf-frame").src = currentPdfObjectUrl;
+  document.getElementById("pdf-open-tab").href = currentPdfObjectUrl;
+  document.getElementById("pdf-viewer-container").classList.remove("hidden");
+  pdfDrawer.classList.remove("hidden");
 }
 
-function closePdfViewer() {
-  const container = document.getElementById("pdf-viewer-container");
-  const frameEl = document.getElementById("pdf-frame");
-  container?.classList.add("hidden");
-  if (frameEl) frameEl.src = "";
-  if (currentPdfObjectUrl) {
-    URL.revokeObjectURL(currentPdfObjectUrl);
-    currentPdfObjectUrl = null;
-  }
-}
-
-const pdfUploadInput = document.getElementById("pdf-upload");
-const pdfCloseBtn = document.getElementById("pdf-close-btn");
-
-pdfUploadInput?.addEventListener("change", async (e) => {
+document.getElementById("pdf-upload")?.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
-  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
-    alert("Please select a valid PDF file.");
-    pdfUploadInput.value = "";
-    return;
-  }
   await savePdfToDb(file);
-  pdfUploadInput.value = "";
+  e.target.value = "";
   renderPdfList();
 });
 
-pdfCloseBtn?.addEventListener("click", closePdfViewer);
-
-// --- QUICK LAUNCH SHORTCUTS ---
-const SHORTCUTS_KEY = "mytracker_shortcuts_v1";
-const shortcutForm = document.getElementById("shortcut-form");
-const shortcutLabel = document.getElementById("shortcut-label");
-const shortcutUrl = document.getElementById("shortcut-url");
-const customShortcutsEl = document.getElementById("custom-shortcuts");
-
-function loadShortcuts() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(SHORTCUTS_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveShortcuts(list) {
-  localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(list));
-}
-
-function renderShortcuts() {
-  if (!customShortcutsEl) return;
-  customShortcutsEl.innerHTML = "";
-
-  loadShortcuts().forEach((item, idx) => {
-    const link = document.createElement("a");
-    link.href = item.url;
-    link.target = "_blank";
-    link.rel = "noopener";
-    link.className = "btn-secondary";
-    link.textContent = item.label;
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "btn-ghost";
-    removeBtn.textContent = "×";
-    removeBtn.title = `Remove ${item.label}`;
-    removeBtn.addEventListener("click", () => {
-      const next = loadShortcuts().filter((_, i) => i !== idx);
-      saveShortcuts(next);
-      renderShortcuts();
-    });
-
-    customShortcutsEl.append(link, removeBtn);
-  });
-}
-
-shortcutForm?.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const label = (shortcutLabel?.value || "").trim();
-  const rawUrl = (shortcutUrl?.value || "").trim();
-  if (!label || !rawUrl) return;
-
-  const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-  const next = [...loadShortcuts(), { label, url: normalizedUrl }];
-  saveShortcuts(next);
-
-  if (shortcutLabel) shortcutLabel.value = "";
-  if (shortcutUrl) shortcutUrl.value = "";
-  renderShortcuts();
+document.getElementById("pdf-close-btn")?.addEventListener("click", () => {
+  document.getElementById("pdf-viewer-container").classList.add("hidden");
+  document.getElementById("pdf-frame").src = "";
 });
 
-renderShortcuts();
+// --- LOCAL RAG + MCP TOOL LAYER ---
+async function retrieveRagContext(query) {
+  const tokens = query.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+  const chunks = [];
 
-// --- ASSISTANT UI & LOCAL COMMAND EXECUTOR ---
-const aiForm = document.getElementById("ai-form");
-const aiInput = document.getElementById("ai-input");
-const aiMessages = document.getElementById("ai-messages");
-const aiKeyInput = document.getElementById("ai-key-input");
-
-const GEMINI_MODEL = "gemini-4-hydrogen";
-let aiChatHistory = [];
-
-if (aiKeyInput) {
-  aiKeyInput.value = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
-  aiKeyInput.addEventListener("change", () => {
-    const val = aiKeyInput.value.trim();
-    if (val) {
-      localStorage.setItem(GEMINI_KEY_STORAGE, val);
-    } else {
-      localStorage.removeItem(GEMINI_KEY_STORAGE);
-    }
-  });
-}
-
-function appendAiMessage(role, text, sources = []) {
-  if (!aiMessages) return;
-  const bubble = document.createElement("div");
-  bubble.className = `ai-msg ai-msg-${role}`;
-  bubble.textContent = text;
-
-  if (sources.length > 0) {
-    const srcWrap = document.createElement("div");
-    srcWrap.className = "small-text muted";
-    srcWrap.style.marginTop = "0.4rem";
-    srcWrap.textContent = "Sources: ";
-    sources.forEach((s, i) => {
-      const a = document.createElement("a");
-      a.href = s.uri;
-      a.target = "_blank";
-      a.rel = "noopener";
-      a.textContent = s.title || `Source ${i + 1}`;
-      a.style.marginRight = "0.6rem";
-      srcWrap.appendChild(a);
+  for (const [layer, tasks] of Object.entries(state.layers)) {
+    tasks.forEach((t) => {
+      chunks.push({ source: `layer:${layer}`, text: `Task "${t.title}" (${t.progress}%)` });
     });
-    bubble.appendChild(srcWrap);
   }
-
-  aiMessages.appendChild(bubble);
-  aiMessages.scrollTop = aiMessages.scrollHeight;
-  return bubble;
-}
-
-function buildSystemInstruction() {
-  const now = new Date().toLocaleString("en-IN", {
-    dateStyle: "full",
-    timeStyle: "short"
+  const pdfs = await getAllPdfsFromDb();
+  pdfs.forEach((p) => {
+    chunks.push({ source: "pdf_vault", text: `Saved PDF "${p.name}" (${formatBytes(p.size)})` });
   });
-  const tasksSummary = state.tasks.length
-    ? state.tasks.map((t) => `- [${t.done ? "x" : " "}] ${t.title}`).join("\n")
-    : "No tasks yet.";
-  const learningSummary = state.learning.length
-    ? state.learning.map((l) => `- ${l.topic}: ${l.progress}%`).join("\n")
-    : "No learning topics yet.";
-  const currentNote = localStorage.getItem("tracker_personal_note") || "";
-  const currentTag = localStorage.getItem("tracker_interest_tag") || "";
 
-  return `You are a sharp, warm, direct personal AI peer built into the user's private workspace app.
-Current local date & time: ${now}.
+  if (!chunks.length) return "Workspace is currently empty.";
+  const scored = chunks
+    .map((c) => ({
+      ...c,
+      score: tokens.reduce((acc, tk) => acc + (c.text.toLowerCase().includes(tk) ? 1 : 0), 0)
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
 
-Rules:
-- Be direct, practical, and helpful—answer first without filler or lecturing.
-- Default to Indian English, ₹/INR, and metric units unless asked otherwise.
-- You have full control over the user's workspace via function tools AND live web access via Google Search.
-- When the user asks to add/complete/delete a task, update study progress, save notes, open a website/app (YouTube, Google, music, etc.), or list/open a saved PDF, call the appropriate tool immediately.
-
-Live Workspace Snapshot:
-Tasks:
-${tasksSummary}
-
-Learning Progress:
-${learningSummary}
-
-Focus Tag: ${currentTag || "None"}
-Saved Note: ${currentNote || "Empty"}`;
+  return scored.map((c) => `[${c.source}] ${c.text}`).join("\n");
 }
 
-async function runAppCommand(name, args = {}) {
-  if (name === "add_task") {
-    const title = String(args.title || "").trim();
-    if (!title) return { ok: false, error: "Task title is required." };
-    state.tasks.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      title,
-      done: false
-    });
-    saveState(state);
-    loadTasks();
-    return { ok: true, action: "add_task", title };
-  }
-
-  if (name === "toggle_task") {
-    const query = String(args.title || "").trim().toLowerCase();
-    const task =
-      state.tasks.find((t) => t.id === args.id) ||
-      state.tasks.find((t) => t.title.toLowerCase().includes(query));
-    if (!task) return { ok: false, error: "Matching task not found." };
-    task.done = !task.done;
-    saveState(state);
-    loadTasks();
-    return { ok: true, action: "toggle_task", title: task.title, done: task.done };
-  }
-
-  if (name === "delete_task") {
-    const query = String(args.title || "").trim().toLowerCase();
-    const idx = state.tasks.findIndex((t) => t.title.toLowerCase().includes(query));
-    if (idx === -1) return { ok: false, error: "Matching task not found." };
-    const [removed] = state.tasks.splice(idx, 1);
-    saveState(state);
-    loadTasks();
-    return { ok: true, action: "delete_task", title: removed.title };
-  }
-
-  if (name === "set_learning_progress") {
-    const topic = String(args.topic || "").trim();
-    if (!topic) return { ok: false, error: "Learning topic is required." };
-    const progress = Math.max(0, Math.min(100, Number(args.progress) || 0));
-    const existing = state.learning.find(
-      (item) => item.topic.toLowerCase() === topic.toLowerCase()
-    );
-    if (existing) {
-      existing.progress = progress;
-    } else {
-      state.learning.push({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        topic,
-        progress
-      });
-    }
-    saveState(state);
-    loadLearning();
-    return { ok: true, action: "set_learning_progress", topic, progress };
-  }
-
-  if (name === "save_note") {
-    const noteText = String(args.note ?? "");
-    const tagText =
-      args.tag !== undefined ? String(args.tag).trim() : (interestTag?.value.trim() || "");
-    localStorage.setItem("tracker_personal_note", noteText);
-    localStorage.setItem("tracker_interest_tag", tagText);
-    loadLocalNotes();
-    return { ok: true, action: "save_note", tag: tagText };
-  }
-
-  if (name === "open_url") {
-    const rawUrl = String(args.url || "").trim();
-    if (!rawUrl) return { ok: false, error: "URL is required." };
-    const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-    window.open(url, "_blank", "noopener");
-    return { ok: true, action: "open_url", url };
-  }
-
-  if (name === "manage_pdfs") {
-    const pdfs = await getAllPdfsFromDb();
-    if (args.action === "list") {
-      return {
-        ok: true,
-        pdfs: pdfs.map((p) => ({ id: p.id, name: p.name, size: formatBytes(p.size) }))
-      };
-    }
-    if (args.action === "open") {
-      const q = String(args.name || "").trim().toLowerCase();
-      const match = pdfs.find((p) => p.name.toLowerCase().includes(q));
-      if (!match) return { ok: false, error: "PDF not found in vault." };
-      openPdfViewer(match);
-      return { ok: true, opened: match.name };
-    }
-    return { ok: false, error: "Use action 'list' or 'open'." };
-  }
-
-  return { ok: false, error: `Unknown command: ${name}` };
-}
-
-const GEMINI_TOOLS = [
-  { googleSearch: {} },
+const MCP_TOOLS = [
   {
     functionDeclarations: [
       {
         name: "add_task",
-        description: "Add a new to-do task to the user's daily task list.",
+        description: "Add a task to a layer ('study', 'reality', or 'balance').",
         parameters: {
           type: "OBJECT",
           properties: {
-            title: { type: "STRING", description: "Short task description." }
+            layer: { type: "STRING", description: "'study', 'reality', or 'balance'" },
+            title: { type: "STRING", description: "Task title" }
           },
-          required: ["title"]
+          required: ["layer", "title"]
         }
       },
       {
-        name: "toggle_task",
-        description: "Mark an existing task done or undone by title.",
+        name: "set_progress",
+        description: "Update a task's progress percentage (0-100).",
         parameters: {
           type: "OBJECT",
           properties: {
-            title: { type: "STRING", description: "Full or partial task title." }
+            title: { type: "STRING" },
+            progress: { type: "NUMBER" }
           },
-          required: ["title"]
+          required: ["title", "progress"]
         }
       },
       {
-        name: "delete_task",
-        description: "Delete a task from the daily task list by title.",
+        name: "open_layer",
+        description: "Navigate to 'home', 'study', 'reality', or 'balance'.",
         parameters: {
           type: "OBJECT",
-          properties: {
-            title: { type: "STRING", description: "Full or partial task title to remove." }
-          },
-          required: ["title"]
+          properties: { layer: { type: "STRING" } },
+          required: ["layer"]
         }
       },
       {
-        name: "set_learning_progress",
-        description: "Add or update a learning topic's completion percentage (0-100).",
+        name: "open_pdf",
+        description: "Open a saved PDF by partial filename.",
         parameters: {
           type: "OBJECT",
-          properties: {
-            topic: { type: "STRING", description: "Subject or skill name." },
-            progress: { type: "NUMBER", description: "Percentage from 0 to 100." }
-          },
-          required: ["topic", "progress"]
-        }
-      },
-      {
-        name: "save_note",
-        description: "Save text to the user's personal scratchpad note and optional focus tag.",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            note: { type: "STRING", description: "Note text to save." },
-            tag: { type: "STRING", description: "Optional focus tag." }
-          },
-          required: ["note"]
-        }
-      },
-      {
-        name: "open_url",
-        description: "Open any website, search query, YouTube, or music app in a new tab.",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            url: { type: "STRING", description: "Full HTTPS URL to open." }
-          },
-          required: ["url"]
-        }
-      },
-      {
-        name: "manage_pdfs",
-        description: "List saved PDFs in the user's vault or open one by filename.",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            action: { type: "STRING", description: "'list' or 'open'" },
-            name: { type: "STRING", description: "Partial filename when action is 'open'." }
-          },
-          required: ["action"]
+          properties: { name: { type: "STRING" } },
+          required: ["name"]
         }
       }
     ]
   }
 ];
 
-async function sendToGemini(promptText) {
-  const apiKey =
-    (aiKeyInput?.value || "").trim() ||
-    localStorage.getItem(GEMINI_KEY_STORAGE) ||
-    "";
+async function executeMcpTool(name, args = {}) {
+  if (name === "add_task") {
+    const layer = state.layers[args.layer] ? args.layer : (activeLayer === "home" ? "study" : activeLayer);
+    state.layers[layer].push({ id: `${Date.now()}`, title: String(args.title).trim(), progress: 0 });
+    saveState();
+    if (activeLayer === layer) renderLayerTasks();
+    return { ok: true, layer, title: args.title };
+  }
+  if (name === "set_progress") {
+    const q = String(args.title || "").toLowerCase();
+    for (const [layer, tasks] of Object.entries(state.layers)) {
+      const match = tasks.find((t) => t.title.toLowerCase().includes(q));
+      if (match) {
+        match.progress = Math.max(0, Math.min(100, Number(args.progress) || 0));
+        saveState();
+        if (activeLayer === layer) renderLayerTasks();
+        return { ok: true, layer, title: match.title, progress: match.progress };
+      }
+    }
+    return { ok: false, error: "Task not found." };
+  }
+  if (name === "open_layer") {
+    if (LAYER_META[args.layer]) {
+      openLayer(args.layer);
+      return { ok: true, opened: args.layer };
+    }
+    return { ok: false, error: "Unknown layer." };
+  }
+  if (name === "open_pdf") {
+    const pdfs = await getAllPdfsFromDb();
+    const match = pdfs.find((p) => p.name.toLowerCase().includes(String(args.name).toLowerCase()));
+    if (!match) return { ok: false, error: "PDF not found." };
+    openPdfViewer(match);
+    return { ok: true, opened: match.name };
+  }
+  return { ok: false, error: `Unknown tool: ${name}` };
+}
 
+function appendAiMessage(role, text) {
+  const div = document.createElement("div");
+  div.className = `ai-msg ai-msg-${role}`;
+  div.textContent = text;
+  aiMessages.appendChild(div);
+  aiMessages.scrollTop = aiMessages.scrollHeight;
+  return div;
+}
+
+async function sendToAssistant(promptText) {
+  const apiKey = (aiKeyInput.value || "").trim() || localStorage.getItem(GEMINI_KEY_STORAGE) || "";
   if (!apiKey) {
-    appendAiMessage("assistant", "Paste your Gemini API key in the Assistant key field first.");
+    appendAiMessage("assistant", "Add your Gemini API key in Settings first.");
     return;
   }
 
-  localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+  const ragContext = await retrieveRagContext(promptText);
   aiChatHistory.push({ role: "user", parts: [{ text: promptText }] });
-  if (aiChatHistory.length > 20) aiChatHistory = aiChatHistory.slice(-20);
-
-  const thinkingBubble = appendAiMessage("assistant", "Thinking...");
+  const thinking = appendAiMessage("assistant", "Thinking...");
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   try {
-    for (let step = 0; step < 4; step++) {
+    for (let i = 0; i < 3; i++) {
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
+          systemInstruction: {
+            parts: [{ text: `You are Phantom's assistant. Current layer: ${activeLayer}.\nRetrieved Workspace Context (RAG):\n${ragContext}` }]
+          },
           contents: aiChatHistory,
-          tools: GEMINI_TOOLS
+          tools: MCP_TOOLS
         })
       });
-
       const data = await res.json();
       if (!res.ok) {
-        thinkingBubble?.remove();
+        thinking.remove();
         appendAiMessage("assistant", data?.error?.message || `API error (${res.status}).`);
         return;
       }
-
-      const candidate = data?.candidates?.[0];
-      const modelContent = candidate?.content;
+      const modelContent = data?.candidates?.[0]?.content;
       const parts = modelContent?.parts || [];
       if (modelContent) aiChatHistory.push(modelContent);
 
-      const fnCalls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
-
-      if (fnCalls.length > 0) {
-        const responseParts = [];
-        for (const call of fnCalls) {
-          const result = await runAppCommand(call.name, call.args || {});
-          responseParts.push({
-            functionResponse: {
-              name: call.name,
-              response: result
-            }
-          });
+      const calls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
+      if (calls.length) {
+        const responses = [];
+        for (const call of calls) {
+          const out = await executeMcpTool(call.name, call.args);
+          responses.push({ functionResponse: { name: call.name, response: out } });
         }
-        aiChatHistory.push({ role: "user", parts: responseParts });
+        aiChatHistory.push({ role: "user", parts: responses });
         continue;
       }
 
-      const replyText =
-        parts.filter((p) => p.text).map((p) => p.text).join("\n").trim() ||
-        "Done.";
-
-      const chunks = candidate?.groundingMetadata?.groundingChunks || [];
-      const sources = chunks
-        .filter((c) => c.web?.uri)
-        .map((c) => ({ title: c.web.title, uri: c.web.uri }))
-        .slice(0, 4);
-
-      thinkingBubble?.remove();
-      appendAiMessage("assistant", replyText, sources);
+      thinking.remove();
+      appendAiMessage("assistant", parts.filter((p) => p.text).map((p) => p.text).join("\n") || "Done.");
       return;
     }
-
-    thinkingBubble?.remove();
-    appendAiMessage("assistant", "Completed actions.");
-  } catch (err) {
-    console.error(err);
-    thinkingBubble?.remove();
-    appendAiMessage("assistant", "Network error while contacting Gemini.");
+  } catch {
+    thinking.remove();
+    appendAiMessage("assistant", "Network error.");
   }
 }
 
 aiForm?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const promptText = (aiInput?.value || "").trim();
-  if (!promptText) return;
-
-  appendAiMessage("user", promptText);
-  if (aiInput) aiInput.value = "";
-  await sendToGemini(promptText);
+  const txt = (aiInput.value || "").trim();
+  if (!txt) return;
+  appendAiMessage("user", txt);
+  aiInput.value = "";
+  await sendToAssistant(txt);
 });
 
-// --- INITIAL BOOT ---
+// --- UI CONTROLS & SETTINGS ---
+document.getElementById("chat-fab")?.addEventListener("click", () => chatDrawer.classList.toggle("hidden"));
+document.getElementById("assistant-top-btn")?.addEventListener("click", () => chatDrawer.classList.remove("hidden"));
+document.getElementById("chat-close")?.addEventListener("click", () => chatDrawer.classList.add("hidden"));
+
+document.getElementById("settings-btn")?.addEventListener("click", () => {
+  aiKeyInput.value = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+  const wp = loadWallpapers();
+  document.getElementById("wp-home").value = wp.home || "";
+  document.getElementById("wp-study").value = wp.study || "";
+  document.getElementById("wp-reality").value = wp.reality || "";
+  document.getElementById("wp-balance").value = wp.balance || "";
+  settingsModal.classList.remove("hidden");
+});
+document.getElementById("settings-close")?.addEventListener("click", () => settingsModal.classList.add("hidden"));
+
+aiKeyInput?.addEventListener("change", () => {
+  const val = aiKeyInput.value.trim();
+  if (val) localStorage.setItem(GEMINI_KEY_STORAGE, val);
+  else localStorage.removeItem(GEMINI_KEY_STORAGE);
+});
+
+document.getElementById("save-pin-btn")?.addEventListener("click", async () => {
+  const nextPin = document.getElementById("new-pin-input").value.trim();
+  const status = document.getElementById("pin-save-status");
+  if (nextPin.length < 4) {
+    status.textContent = "PIN must be at least 4 digits.";
+    return;
+  }
+  await setWorkspacePin(nextPin);
+  document.getElementById("new-pin-input").value = "";
+  status.textContent = "PIN updated securely (PBKDF2).";
+});
+
+document.getElementById("save-wp-btn")?.addEventListener("click", () => {
+  localStorage.setItem(
+    WALLPAPERS_KEY,
+    JSON.stringify({
+      home: document.getElementById("wp-home").value.trim(),
+      study: document.getElementById("wp-study").value.trim(),
+      reality: document.getElementById("wp-reality").value.trim(),
+      balance: document.getElementById("wp-balance").value.trim()
+    })
+  );
+  applyWallpaper(activeLayer);
+  settingsModal.classList.add("hidden");
+});
+
+document.getElementById("lock-btn")?.addEventListener("click", () => {
+  sessionStorage.removeItem(SESSION_UNLOCK_KEY);
+  settingsModal.classList.add("hidden");
+  appShell.classList.add("hidden");
+  lockScreen.classList.remove("hidden");
+  pinInput.value = "";
+  applyWallpaper("home");
+});
+
+pinForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  pinError.textContent = "";
+  if (await verifyWorkspacePin(pinInput.value.trim())) {
+    sessionStorage.setItem(SESSION_UNLOCK_KEY, "true");
+    lockScreen.classList.add("hidden");
+    appShell.classList.remove("hidden");
+    openLayer("home");
+  } else {
+    pinError.textContent = "Incorrect PIN. Try again.";
+  }
+});
+
+// Boot
+applyWallpaper("home");
 if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === "true") {
-  showDashboard();
-} else {
-  showLock();
+  lockScreen.classList.add("hidden");
+  appShell.classList.remove("hidden");
+  openLayer("home");
 }

@@ -3,18 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Personal Command Center</title>
+  <title>Phantom Command Center</title>
   <link rel="manifest" href="manifest.json" />
-  <meta name="theme-color" content="#0b0f17" />
+  <meta name="theme-color" content="#070a12" />
   <link rel="stylesheet" href="phantom.css" />
 </head>
 <body>
+  <!-- Dynamic Wallpaper Layer (changes per view) -->
+  <div id="wallpaper-bg" class="wallpaper-bg"></div>
+  <div class="wallpaper-overlay"></div>
+
   <!-- PIN Lock Screen -->
   <section id="lock-screen" class="lock-screen">
-    <div class="lock-card">
+    <div class="glass-card lock-card">
       <p class="eyebrow">PRIVATE WORKSPACE</p>
       <h1>Enter PIN</h1>
-      <p class="muted">Unlocked strictly for your session on this device.</p>
+      <p class="muted">Secured locally with PBKDF2-SHA256.</p>
       <form id="pin-form">
         <input
           type="password"
@@ -31,170 +35,156 @@
     </div>
   </section>
 
-  <!-- Main Dashboard -->
-  <main id="dashboard" class="dashboard hidden">
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">LOCAL SELF-HOSTED TRACKER</p>
-        <h1 id="date-heading">Today</h1>
+  <!-- Main Multilayer App -->
+  <main id="app-shell" class="app-shell hidden">
+    <!-- Persistent Top Bar -->
+    <header class="topbar glass-pill">
+      <button id="assistant-top-btn" class="top-action" type="button">assistant</button>
+
+      <div class="clock-center">
+        <div id="live-time" class="live-time">00:00:00</div>
+        <div class="clock-sub">
+          <span id="live-date">Today</span>
+          <span class="dot">•</span>
+          <button id="timer-toggle" class="timer-pill" type="button" title="Click to start/pause timer">
+            <span id="timer-display">00:00</span>
+          </button>
+          <button id="timer-reset" class="timer-reset" type="button" title="Reset timer">↺</button>
+        </div>
       </div>
-      
-      <div class="topbar-actions">
-        <button id="refresh-btn" class="btn-ghost" type="button">Sync</button>
-        <button id="lock-btn" class="btn-ghost" type="button">Lock</button>
-      </div>
+
+      <button id="settings-btn" class="top-action" type="button">settings</button>
     </header>
 
-        <section id="ai-assistant" class="card">
-      <div class="card-header">
-        <h2>Assistant</h2>
-        <input
-          id="ai-key-input"
-          type="password"
-          placeholder="Gemini API key (stored locally)"
-          autocomplete="off"
-        />
+    <!-- LAYER 1: Main Home (3 Floating Glass Portals) -->
+    <section id="layer-home" class="layer">
+      <div class="portal-grid">
+        <button class="glass-portal" data-open-layer="study" type="button">
+          <span class="portal-title">chaduv<br />ukondi<br />firstuu</span>
+          <span class="portal-sub">Studies • Syllabus • PDFs</span>
+        </button>
+
+        <button class="glass-portal" data-open-layer="reality" type="button">
+          <span class="portal-title">ivanni<br />ayye<br />panulla<br />kanipinch<br />atlede</span>
+          <span class="portal-sub">Projects • DSA • Goals</span>
+        </button>
+
+        <button class="glass-portal" data-open-layer="balance" type="button">
+          <span class="portal-title">adi<br />undali<br />danith<br />o patu<br />idi<br />undali</span>
+          <span class="portal-sub">Life • Notes • Quick Links</span>
+        </button>
       </div>
-      <div id="ai-messages" aria-live="polite"></div>
+    </section>
+
+    <!-- LAYER 2: Sub-Layer View (Slide 2 Layout: To-Do List + Adjustable Progress Cards) -->
+    <section id="layer-detail" class="layer hidden">
+      <div class="layer-nav">
+        <button id="back-home-btn" class="btn-glass" type="button">← Back</button>
+        <h2 id="detail-layer-title" class="layer-heading">Layer</h2>
+        <button id="open-pdf-drawer-btn" class="btn-glass" type="button">PDF Vault</button>
+      </div>
+
+      <div class="detail-layout">
+        <!-- Left Tall Floating Glass To-Do Column -->
+        <aside class="glass-card todo-column">
+          <h3>to do list</h3>
+          <form id="layer-task-form" class="inline-form">
+            <input
+              type="text"
+              id="layer-task-input"
+              placeholder="Add task..."
+              required
+            />
+            <button type="submit" class="btn-primary">+</button>
+          </form>
+          <ul id="layer-task-list" class="floating-list"></ul>
+        </aside>
+
+        <!-- Right Adjustable Stack of Floating Task + Progress Cards -->
+        <div class="progress-column">
+          <div id="layer-cards-container" class="task-cards-stack"></div>
+          <p id="layer-empty-hint" class="muted small-text hidden">
+            Add a task on the left to create a progress card here.
+          </p>
+        </div>
+      </div>
+
+      <!-- Collapsible PDF Vault & Quick Links inside any layer -->
+      <div id="pdf-drawer" class="glass-card pdf-drawer hidden">
+        <div class="card-header">
+          <h3>PDF Vault &amp; Reader</h3>
+          <label for="pdf-upload" class="btn-primary" style="cursor: pointer;">+ Upload PDF</label>
+          <input type="file" id="pdf-upload" accept="application/pdf,.pdf" class="hidden" />
+        </div>
+        <ul id="pdf-list" class="floating-list"></ul>
+        <div id="pdf-viewer-container" class="hidden" style="margin-top: 1rem;">
+          <div class="card-header">
+            <strong id="pdf-viewer-title">Document</strong>
+            <div style="display: flex; gap: 0.5rem;">
+              <a id="pdf-open-tab" href="#" target="_blank" rel="noopener" class="btn-glass">Fullscreen</a>
+              <button id="pdf-close-btn" type="button" class="btn-glass">Close</button>
+            </div>
+          </div>
+          <iframe id="pdf-frame" class="pdf-frame" title="PDF Reader"></iframe>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTINGS MODAL (API Key, PBKDF2 PIN Change, Wallpapers) -->
+    <div id="settings-modal" class="modal hidden">
+      <div class="glass-card modal-card">
+        <div class="card-header">
+          <h3>Settings</h3>
+          <button id="settings-close" class="btn-glass" type="button">×</button>
+        </div>
+
+        <label class="field-label">Gemini API Key (saved only on this device)</label>
+        <input id="ai-key-input" type="password" placeholder="AIza..." autocomplete="off" />
+
+        <label class="field-label">Change PIN (PBKDF2 hashed)</label>
+        <div class="inline-form">
+          <input id="new-pin-input" type="password" inputmode="numeric" maxlength="8" placeholder="New PIN" />
+          <button id="save-pin-btn" class="btn-primary" type="button">Update</button>
+        </div>
+        <p id="pin-save-status" class="muted small-text"></p>
+
+        <label class="field-label">Wallpaper URLs (optional, per layer)</label>
+        <input id="wp-home" type="url" placeholder="Home wallpaper URL (https://...)" />
+        <input id="wp-study" type="url" placeholder="Chaduvukondi wallpaper URL" />
+        <input id="wp-reality" type="url" placeholder="Ivanni ayye wallpaper URL" />
+        <input id="wp-balance" type="url" placeholder="Adi undali wallpaper URL" />
+        <button id="save-wp-btn" class="btn-primary" type="button" style="margin-top: 0.5rem;">Save Wallpapers</button>
+
+        <div style="margin-top: 1rem; display: flex; gap: 0.5rem;">
+          <button id="lock-btn" class="btn-glass" type="button">Lock Workspace</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PERSISTENT FLOATING CHATBOT (Visible on EVERY layer) -->
+    <button id="chat-fab" class="chat-fab glass-pill" type="button" aria-label="Open chatbot">
+      chat<br />bot
+    </button>
+
+    <aside id="chat-drawer" class="chat-drawer glass-card hidden">
+      <div class="card-header">
+        <div>
+          <strong>Assistant</strong>
+          <span class="badge">RAG + Local MCP</span>
+        </div>
+        <button id="chat-close" class="btn-glass" type="button">×</button>
+      </div>
+      <div id="ai-messages" class="ai-messages" aria-live="polite"></div>
       <form id="ai-form" class="inline-form">
         <input
           id="ai-input"
           type="text"
-          placeholder="Ask a question or give a command (e.g., Add task revise fluid mechanics)..."
+          placeholder="Ask or command (e.g., add task DSA to study)..."
           autocomplete="off"
         />
         <button id="ai-send-btn" type="submit" class="btn-primary">Send</button>
       </form>
-    </section>
-
-
-
-    <div class="grid">
-      <!-- Daily To-Do Tasks -->
-      <section class="card">
-        <div class="card-header">
-          <h2>Daily Tasks</h2>
-          <span id="task-stats" class="badge">0 / 0 done</span>
-        </div>
-        <form id="task-form" class="inline-form">
-          <input
-            type="text"
-            id="task-input"
-            placeholder="Add a task for today..."
-            required
-          />
-          <button type="submit" class="btn-primary">Add</button>
-        </form>
-        <ul id="task-list" class="list"></ul>
-      </section>
-
-      <!-- Learning Progress -->
-      <section class="card">
-        <div class="card-header">
-          <h2>Learning Progress</h2>
-          <span class="badge">Skills &amp; Topics</span>
-        </div>
-        <form id="learning-form" class="inline-form learning-form">
-          <input
-            type="text"
-            id="topic-input"
-            placeholder="Topic or course (e.g., Python, DSA)..."
-            required
-          />
-          <input
-            type="number"
-            id="progress-input"
-            min="0"
-            max="100"
-            value="0"
-            aria-label="Progress percentage"
-          />
-          <button type="submit" class="btn-primary">Add</button>
-        </form>
-        <div id="learning-list" class="learning-list"></div>
-      </section>
-
-      <!-- Personal Interest & Scratchpad -->
-      <section class="card card-wide">
-        <div class="card-header">
-          <h2>Personal Corner &amp; Notes</h2>
-          <span class="badge">Saved on this device</span>
-        </div>
-        <div class="interest-row">
-          <input
-            type="text"
-            id="interest-tag"
-            placeholder="Current obsession / focus tag (e.g., Motorsport, Music, Books)"
-          />
-          <button id="save-note-btn" class="btn-secondary" type="button">Save Note</button>
-        </div>
-        <textarea
-          id="personal-note"
-          rows="4"
-          placeholder="Quick thoughts, ideas, links, or things you want to remember..."
-        ></textarea>
-        <p id="note-status" class="muted small-text"></p>
-      </section>
-
-      <section class="card" id="shortcuts-section">
-  <div class="card-header">
-    <h2>Quick Launch</h2>
-    <span class="badge">Web Shortcuts</span>
-  </div>
-
-  <div class="pdf-actions" style="flex-wrap: wrap; margin-bottom: 0.75rem;">
-    <a href="https://www.google.com" target="_blank" rel="noopener" class="btn-secondary">Google</a>
-    <a href="https://www.youtube.com" target="_blank" rel="noopener" class="btn-secondary">YouTube</a>
-    <a href="https://jiosaavn.com" target="_blank" rel="noopener" class="btn-secondary">YT Music</a>
-  </div>
-
-  <form id="shortcut-form" class="inline-form">
-    <input
-      type="text"
-      id="shortcut-label"
-      placeholder="App name (e.g., Spotify, Gaana)"
-      required
-    />
-    <input
-      type="url"
-      id="shortcut-url"
-      placeholder="https://..."
-      required
-    />
-    <button type="submit" class="btn-primary">Save</button>
-  </form>
-
-  <div id="custom-shortcuts" class="pdf-actions" style="flex-wrap: wrap; margin-top: 0.75rem;"></div>
-</section>
-
-<section class="card" id="pdf-section">
-  <div class="section-header">
-    <h2>PDF Vault & Reader</h2>
-    <label for="pdf-upload" class="btn primary-btn" style="cursor: pointer;">
-      + Upload PDF
-    </label>
-    <input type="file" id="pdf-upload" accept="application/pdf" class="hidden" />
-  </div>
-
-  <ul id="pdf-list" class="item-list"></ul>
-
-  <div id="pdf-viewer-container" class="hidden" style="margin-top: 1rem;">
-    <div class="section-header">
-      <strong id="pdf-viewer-title">Document</strong>
-      <div style="display: flex; gap: 0.5rem;">
-        <a id="pdf-open-tab" href="#" target="_blank" class="btn">Open Fullscreen</a>
-        <button id="pdf-close-btn" type="button" class="btn">Close</button>
-      </div>
-    </div>
-    <iframe
-      id="pdf-frame"
-      style="width: 100%; height: 70vh; border: 1px solid #2a3245; border-radius: 8px; margin-top: 0.5rem;"
-      title="PDF Reader"
-    ></iframe>
-  </div>
-</section>
-
-    </div>
+    </aside>
   </main>
 
   <script src="app.js"></script>

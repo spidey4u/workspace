@@ -560,6 +560,26 @@ function appendAiMessage(role, text) {
   return div;
 }
 
+const QUICK_URLS = {
+  google: "https://www.google.com",
+  youtube: "https://www.youtube.com",
+  "yt music": "https://music.youtube.com",
+  jiosaavn: "https://jiosaavn.com"
+};
+
+function tryInstantLaunch(promptText) {
+  const m = promptText.trim().match(/^(?:open|launch)\s+(.+)$/i);
+  if (!m) return null;
+  const target = m[1].trim().toLowerCase();
+  const url =
+    QUICK_URLS[target] ||
+    (target.startsWith("http")
+      ? target
+      : `https://www.google.com/search?q=${encodeURIComponent(target)}`);
+  window.open(url, "_blank", "noopener");
+  return `Opened ${url}`;
+}
+
 async function sendToAssistant(promptText) {
   const apiKey = (aiKeyInput.value || "").trim() || localStorage.getItem(GEMINI_KEY_STORAGE) || "";
   if (!apiKey) {
@@ -701,4 +721,43 @@ if (sessionStorage.getItem(SESSION_UNLOCK_KEY) === "true") {
   lockScreen.classList.add("hidden");
   appShell.classList.remove("hidden");
   openLayer("home");
+}
+
+const GH_TOKEN_KEY = "phantom_gh_pat_v1";
+const GH_REPO_KEY = "phantom_gh_repo_v1";
+
+async function githubUpsertFile(path, content, message) {
+  const token = localStorage.getItem(GH_TOKEN_KEY)?.trim();
+  const repo = (localStorage.getItem(GH_REPO_KEY) || "spidey4u/workspace").trim();
+  if (!token) throw new Error("Add a fine-grained GitHub PAT in Settings first.");
+
+  const base = `https://api.github.com/repos/${repo}/contents/${path}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json"
+  };
+
+  let sha;
+  const existing = await fetch(base, { headers });
+  if (existing.ok) {
+    const meta = await existing.json();
+    sha = meta.sha;
+  }
+
+  const bytes = new TextEncoder().encode(content);
+  let binary = "";
+  bytes.forEach((b) => (binary += String.fromCharCode(b)));
+  const b64 = btoa(binary);
+
+  const res = await fetch(base, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ message, content: b64, ...(sha ? { sha } : {}) })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || `GitHub write failed (${res.status})`);
+  }
+  return res.json();
 }

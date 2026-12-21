@@ -599,7 +599,8 @@ async function sendToAssistant(promptText) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           systemInstruction: {
-            parts: [{ text: `You are Phantom's assistant. Current layer: ${activeLayer}.\nRetrieved Workspace Context (RAG):\n${ragContext}` }]
+            parts: [{ text: `You are Phantom's assistant. Current layer: ${activeLayer}. You can use commit_workspace_file to propose file edits to the user's GitHub repo branch (which opens a confirmation modal before writing).
+\nRetrieved Workspace Context (RAG):\n${ragContext}` }]
           },
           contents: aiChatHistory,
           tools: MCP_TOOLS
@@ -761,3 +762,282 @@ async function githubUpsertFile(path, content, message) {
   }
   return res.json();
 }
+
+
+
+const GH_TOKEN_KEY = "phantom_gh_pat_v1";
+const GH_REPO_KEY = "phantom_gh_repo_v1";
+const GH_BRANCH_KEY = "phantom_gh_branch_v1";
+const PROTECTED_MAIN_FILES = new Set(["phantom.html", "phantom.css", "app.js"]);
+let pendingGhCommit = null;
+
+function getGhConfig() {
+  return {
+    token: (localStorage.getItem(GH_TOKEN_KEY) || "").trim(),
+    repo: (localStorage.getItem(GH_REPO_KEY) || "spidey4u/workspace").trim(),
+    branch: (localStorage.getItem(GH_BRANCH_KEY) || "ai-edits").trim()
+  };
+}
+
+function getOrCreateGhConfirmModal() {
+  let modal = document.getElementById("gh-confirm-modal");
+  if (modal) return modal;
+
+  modal = document.createElement("div");
+  modal.id = "gh-confirm-modal";
+  modal.className = "modal hidden";
+  modal.innerHTML = `
+    <div class="glass-card modal-card">
+      <div class="card-header">
+        <h3>Confirm GitHub Commit</h3>
+        <button id="gh-confirm-close" class="btn-glass" type="button">×</button>
+      </div>
+      <p id="gh-confirm-meta" class="muted small-text"></p>
+      <textarea id="gh-confirm-preview" rows="10" style="font-family: ui-monospace, monospace; font-size: 0.78rem;"></textarea>
+      <div style="display: flex; gap: 0.5rem; justify-content: flex-end;">
+        <button id="gh-confirm-cancel" class="btn-glass" type="button">Cancel</button>
+        <button id="gh-confirm-send" class="btn-primary" type="button">Commit File</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+
+  const close = (val) => {
+    modal.classList.add("hidden");
+    const resolve = pendingGhCommit;
+    pendingGhCommit = null;
+    if (resolve) resolve(val);
+  };
+
+  modal.querySelector("#gh-confirm-close").onclick = () => close(null);
+  modal.querySelector("#gh-confirm-cancel").onclick = () => close(null);
+  modal.querySelector("#gh-confirm-send").onclick = () =>
+    close(modal.querySelector("#gh-confirm-preview").value);
+
+  return modal;
+}
+
+async function githubGetFile(path, branch) {
+  const { token, repo } = getGhConfig();
+  const url = `https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json"
+    }
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`GitHub read failed (${res.status})`);
+  const data = await res.json();
+  const decoded = new TextDecoder().decode(
+    Uint8Array.from(atob(data.content.replace(/\n/g, "")), (c) => c.charCodeAt(0))
+  );
+  return { sha: data.sha, content: decoded };
+}
+
+async function ensureBranchExists(branch) {
+  const { token, repo } = getGhConfig();
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json"
+  };
+  const refRes = await fetch(
+    `https://api.github.com/repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`,
+    { headers }
+  );
+  if (refRes.ok) return;
+
+  const repoRes = await fetch(`https://api.github.com/repos/${repo}`, { headers });
+  if (!repoRes.ok) throw new Error("Could not inspect repo default branch.");
+  const defaultBranch = (await repoRes.json()).default_branch || "main";
+
+  const baseRes = await fetch(
+    `https://api.github.com/repos/${repo}/git/ref/heads/${encodeURIComponent(defaultBranch)}`,
+    { headers }
+  );
+  if (!baseRes.ok) throw new Error("Could not read base branch SHA.");
+  const baseSha = (await baseRes.json()).object.sha;
+
+  const createRes = await fetch(`https://api.github.com/repos/${repo}/git/refs`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseSha })
+  });
+  if (!createRes.ok) throw new Error(`Could not create branch "${branch}".`);
+}
+
+async function handleCommitWorkspaceFile(args = {}) {
+  const cfg = getGhConfig();
+  if (!cfg.token) return { ok: false, error: "Add a fine-grained GitHub PAT in localStorage (phantom_gh_pat_v1) or Settings first." };
+
+  const path = String(args.path || "").replace(/^\/+/, "").trim();
+  const message = String(args.message || "Update from Phantom").trim();
+  if (!path) return { ok: false, error: "File path is required." };
+
+  const branch =
+    PROTECTED_MAIN_FILES.has(path) && (cfg.branch === "main" || cfg.branch === "master")
+      ? "ai-edits"
+      : cfg.branch || "ai-edits";
+
+  await ensureBranchExists(branch);
+  const existing = await githubGetFile(path, branch);
+
+  const modal = getOrCreateGhConfirmModal();
+  const approvedContent = await new Promise((resolve) => {
+    pendingGhCommit = resolve;
+    modal.querySelector("#gh-confirm-meta").textContent =
+      `${cfg.repo} • ${branch}/${path} — "${message}"`;
+    modal.querySelector("#gh-confirm-preview").value = String(args.content ?? existing?.content ?? "");
+    modal.classList.remove("hidden");
+  });
+
+  if (approvedContent === null) {
+    return { ok: false, cancelled: true, error: "Commit cancelled by user." };
+  }
+
+  const bytes = new TextEncoder().encode(approvedContent);
+  let binary = "";
+  bytes.forEach((b) => (binary += String.fromCharCode(b)));
+  const b64 = btoa(binary);
+
+  const res = await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${path}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      message,
+      content: b64,
+      branch,
+      ...(existing?.sha ? { sha: existing.sha } : {})
+    })
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    return { ok: false, error: err.message || `GitHub write failed (${res.status}).` };
+  }
+  const data = await res.json();
+  return { ok: true, branch, path, commit: data.commit?.sha?.slice(0, 7) };
+}
+
+const MCP_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: "add_task",
+        description: "Add a task to a layer ('study', 'reality', or 'balance').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            layer: { type: "STRING", description: "'study', 'reality', or 'balance'" },
+            title: { type: "STRING", description: "Task title" }
+          },
+          required: ["layer", "title"]
+        }
+      },
+      {
+        name: "set_progress",
+        description: "Update a task's progress percentage (0-100).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING" },
+            progress: { type: "NUMBER" }
+          },
+          required: ["title", "progress"]
+        }
+      },
+      {
+        name: "open_layer",
+        description: "Navigate to 'home', 'study', 'reality', or 'balance'.",
+        parameters: {
+          type: "OBJECT",
+          properties: { layer: { type: "STRING" } },
+          required: ["layer"]
+        }
+      },
+      {
+        name: "open_pdf",
+        description: "Open a saved PDF by partial filename.",
+        parameters: {
+          type: "OBJECT",
+          properties: { name: { type: "STRING" } },
+          required: ["name"]
+        }
+      },
+      {
+        name: "commit_workspace_file",
+        description: "Create or update a file in the configured GitHub repository branch after user confirmation.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            path: { type: "STRING", description: "Repo path, e.g. shortcuts.json" },
+            content: { type: "STRING", description: "Full file content" },
+            message: { type: "STRING", description: "Commit message" }
+          },
+          required: ["path", "content", "message"]
+        }
+      }
+    ]
+  }
+];
+
+async function executeMcpTool(name, args = {}) {
+  if (name === "add_task") {
+    const layer = state.layers[args.layer] ? args.layer : (activeLayer === "home" ? "study" : activeLayer);
+    state.layers[layer].push({ id: `${Date.now()}`, title: String(args.title).trim(), progress: 0 });
+    saveState();
+    if (activeLayer === layer) renderLayerTasks();
+    return { ok: true, layer, title: args.title };
+  }
+  if (name === "set_progress") {
+    const q = String(args.title || "").toLowerCase();
+    for (const [layer, tasks] of Object.entries(state.layers)) {
+      const match = tasks.find((t) => t.title.toLowerCase().includes(q));
+      if (match) {
+        match.progress = Math.max(0, Math.min(100, Number(args.progress) || 0));
+        saveState();
+        if (activeLayer === layer) renderLayerTasks();
+        return { ok: true, layer, title: match.title, progress: match.progress };
+      }
+    }
+    return { ok: false, error: "Task not found." };
+  }
+  if (name === "open_layer") {
+    if (LAYER_META[args.layer]) {
+      openLayer(args.layer);
+      return { ok: true, opened: args.layer };
+    }
+    return { ok: false, error: "Unknown layer." };
+  }
+  if (name === "open_pdf") {
+    const pdfs = await getAllPdfsFromDb();
+    const match = pdfs.find((p) => p.name.toLowerCase().includes(String(args.name).toLowerCase()));
+    if (!match) return { ok: false, error: "PDF not found." };
+    openPdfViewer(match);
+    return { ok: true, opened: match.name };
+  }
+  if (name === "commit_workspace_file") {
+    return handleCommitWorkspaceFile(args);
+  }
+  return { ok: false, error: `Unknown tool: ${name}` };
+}
+
+aiForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const txt = (aiInput.value || "").trim();
+  if (!txt) return;
+  appendAiMessage("user", txt);
+  aiInput.value = "";
+
+  const instant = tryInstantLaunch(txt);
+  if (instant) {
+    appendAiMessage("assistant", instant);
+    return;
+  }
+
+  await sendToAssistant(txt);
+});
